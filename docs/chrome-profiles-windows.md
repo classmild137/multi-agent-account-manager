@@ -97,3 +97,16 @@ Chromium) supaya sesi Muse/ekstensinya tidak tidur. Konsekuensinya,
 pemakaian RAM/CPU lebih besar karena tiap akun adalah proses browser
 sendiri. Akun mode jendela terpisah dan akun yang jendelanya ditutup
 manual dalam sesi ini tidak di-pre-warm.
+
+## Sisa token / usage akun Chrome
+
+Akun mode login sekali juga menampilkan sisa token di panel kiri sama
+seperti akun WebView (Used % + batas mingguan). Caranya: profil docked
+dijalankan dengan port DevTools khusus localhost (127.0.0.1, port acak
+per profil), lalu aplikasi membaca usage dari tab muse.ai yang sudah
+login di profil itu sendiri. Cookie/token tidak pernah dikeluarkan dari
+profil dan tidak ada yang dikirim ke mana pun selain request normal ke
+muse.ai dari profil tersebut. Usage muncul setelah login pertama di
+profil itu, diperbarui berkala (±5 menit), saat pindah akun, dan untuk
+akun yang di-pre-warm walau belum dipilih. Bila belum login, panel kiri
+menampilkan status usage menunggu login, bukan angka palsu.

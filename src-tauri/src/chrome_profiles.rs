@@ -292,6 +292,15 @@ pub const KEEP_ALIVE_ARGS: [&str; 4] = [
   "--disable-features=CalculateNativeWinOcclusion",
 ];
 
+/// Localhost-only DevTools port (random per profile, written by Chrome
+/// to `DevToolsActivePort` in the profile dir) so the app can read the
+/// account's usage from its own logged-in muse.ai tab via CDP. Bound
+/// to 127.0.0.1 only; no cookies/tokens ever leave the profile.
+pub const USAGE_DEBUG_ARGS: [&str; 2] = [
+  "--remote-debugging-address=127.0.0.1",
+  "--remote-debugging-port=0",
+];
+
 pub fn chrome_args(
   profile_dir: &Path,
   proxy_arg: Option<&str>,
@@ -306,7 +315,7 @@ pub fn chrome_args(
     "--no-default-browser-check".to_string(),
   ];
   if keep_alive {
-    for flag in KEEP_ALIVE_ARGS {
+    for flag in KEEP_ALIVE_ARGS.iter().chain(USAGE_DEBUG_ARGS.iter()) {
       args.push(flag.to_string());
     }
   }
@@ -516,7 +525,7 @@ mod tests {
     let args = chrome_args(dir, None, &[MUSE_EXTENSION_URL, MUSE_HOME_URL], true, None);
     assert!(args[0].starts_with("--user-data-dir="));
     assert!(args.contains(&"--profile-directory=Default".to_string()));
-    for flag in KEEP_ALIVE_ARGS {
+    for flag in KEEP_ALIVE_ARGS.iter().chain(USAGE_DEBUG_ARGS.iter()) {
       assert!(args.contains(&flag.to_string()), "missing {flag}");
     }
     assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);

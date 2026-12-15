@@ -380,7 +380,7 @@ fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<(Option<String>, Opt
   None
 }
 
-fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+pub(crate) fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
   for line in body.lines() {
     let trimmed = line.trim();
     let Some(start) = trimmed.find(['{', '[']) else {
@@ -485,6 +485,23 @@ async fn post_muse_sub_action(
   }
   let body = resp.text().await.ok()?;
   parse_muse_subscription_response(&body)
+}
+
+/// Current subscription server-action id (cached discovered id or the
+/// built-in default), for the in-profile CDP usage fetch.
+pub(crate) fn subscription_action_id() -> String {
+  MUSE_SUB_ACTION_ID
+    .get_or_init(|| Mutex::new(None))
+    .lock()
+    .ok()
+    .and_then(|g| g.clone())
+    .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string())
+}
+
+pub(crate) fn remember_subscription_action_id(id: &str) {
+  if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
+    *g = Some(id.to_string());
+  }
 }
 
 pub async fn fetch_account_status(
@@ -5147,6 +5164,22 @@ mod tests {
       extract_muse_sub_action_id_from_script("createServerReference)(\"40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63\",\"x\",\"fetchSubscriptionAction\")").as_deref(),
       Some("40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63")
     );
+  }
+
+  #[test]
+  fn parse_cdp_usage_body_shapes() {
+    // Shape returned by the in-profile CDP fetch for a chrome-only
+    // account: RSC lines, weekly usage with reset + row labels.
+    let body = "0:[\"$\",\"$L1\",null,{}]\n1:{\"subscription\":{\"subscriptionType\":\"FREE\",\"usageRowLabel\":\"Weekly limit\",\"usageRowValueLabel\":\"Used 72%\",\"usage\":{\"state\":\"ACTIVE\",\"percentUsed\":72.0,\"quotaStatus\":\"NORMAL\",\"resetsAt\":4102444800}}}\n";
+    let (qt, rem, detail) =
+      parse_muse_subscription_response(body).expect("cdp body should parse");
+    assert_eq!(qt.as_deref(), Some("Used 72%"));
+    assert_eq!(rem, Some(28));
+    assert_eq!(detail.plan_label, "Weekly limit");
+    assert_eq!(detail.plan_used_percent, Some(72));
+    // Logged-out / login-page responses carry no usage: no fake numbers.
+    assert!(parse_muse_subscription_response("0:{\"error\":\"unauthorized\"}").is_none());
+    assert!(parse_muse_subscription_response("").is_none());
   }
 
   #[test]

@@ -4779,7 +4779,7 @@ function renderDesktopStageArea(
               <div class="stage-card">
                 <div class="stage-logo-tile">${renderProviderLogo(prov)}</div>
                 <div class="placeholder-title">${escapeHtml(localizeAccountAlias(activeAcc.alias))}</div>
-                <div class="placeholder-desc">${chromeOnlyStage ? tHtml("单次登录模式：该账号只在右侧 Chrome 面板里登录一次，之后左侧切换账号即可，Chrome 会保持登录。左侧不显示用量百分比。") : tHtml("该账号的 Chrome 面板暂时未显示（例如切换到其它应用后）。点击下方按钮即可带回。")}</div>
+                <div class="placeholder-desc">${chromeOnlyStage ? tHtml("单次登录模式：该账号只在右侧 Chrome 面板里登录一次，之后左侧切换账号即可，Chrome 会保持登录，左侧会同步显示剩余用量。") : tHtml("该账号的 Chrome 面板暂时未显示（例如切换到其它应用后）。点击下方按钮即可带回。")}</div>
                 <button class="btn primary" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-open-chrome-uuid="${escapeHtml(activeAcc.uuid)}" type="button">${tHtml("显示该账号的 Chrome 面板")}</button>
               </div>
             </main>` : ""}</div>
@@ -7540,7 +7540,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <input id="modal-chrome-only-toggle" class="setting-checkbox" type="checkbox" ${modal.chromeOnly !== false ? "checked" : ""} ${saving ? "disabled" : ""} />
               <span>${tHtml("单次登录模式（推荐）：不在内置网页登录，只在右侧 Chrome 面板登录一次")}</span>
             </label>
-            <div class="modal-hint">${chromeOnlyAdd ? tHtml("创建后右侧将打开该账号专属的 Chrome 面板：点击 Add to Chrome 并登录一次即可，之后左侧切换账号、右侧 Chrome 保持登录，不再重复登录。左侧只是标签列表，不显示用量百分比。") : tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。")}</div>
+            <div class="modal-hint">${chromeOnlyAdd ? tHtml("创建后右侧将打开该账号专属的 Chrome 面板：点击 Add to Chrome 并登录一次即可，之后左侧切换账号、右侧 Chrome 保持登录，不再重复登录。登录后左侧会同步显示该账号的剩余用量。") : tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。")}</div>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
           ${chromeOnlyAdd || isChromeOnlyAccount(currentAcc ?? undefined) ? "" : `
@@ -9434,8 +9434,8 @@ function renderAccountRowHtml(
 
   const chromeOnly = isChromeOnlyAccount(acc);
   let compactSubHtml = "";
-  if (chromeOnly && !switching) {
-    compactSubHtml = `<div class="account-sub"><span class="quota-label-text">${tHtml("单次登录 · 右侧 Chrome 面板（不显示用量）")}</span></div>`;
+  if (chromeOnly && !switching && !acc.quotaDetail && !acc.quotaText) {
+    compactSubHtml = `<div class="account-sub"><span class="quota-label-text">${tHtml("单次登录 · 用量待同步（请先在右侧 Chrome 登录）")}</span></div>`;
   } else if (switching && !hasDetail && !hasPageError) {
     compactSubHtml = `<div class="account-sub loading-text"><span class="quota-label-text">${tHtml("正在加载…")}</span></div>`;
   } else if (isLoggedOut) {

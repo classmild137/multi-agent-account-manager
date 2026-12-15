@@ -32,6 +32,8 @@ pub struct ChromeDockState {
   pub launching_uuid: Option<String>,
   pub last_active_uuid: Option<String>,
   pub loop_started: bool,
+  /// Last CDP usage fetch per account (ms), for throttling.
+  pub usage_last_ms: HashMap<String, u64>,
 }
 
 #[cfg(not(windows))]
@@ -156,6 +158,15 @@ pub fn prewarm_candidates(
     }
   }
   out
+}
+
+/// Usage fetch throttle: first fetch always due, then at most one per
+/// 4 minutes per account (periodic loop runs every 5).
+pub fn usage_refresh_due(last_ms: Option<u64>, now_ms: u64) -> bool {
+  match last_ms {
+    None => true,
+    Some(last) => now_ms.saturating_sub(last) >= 240_000,
+  }
 }
 
 #[cfg(test)]
@@ -293,6 +304,14 @@ mod tests {
     let running: std::collections::HashSet<String> = ["e".to_string()].into_iter().collect();
     let picked = prewarm_candidates(&accounts, Some("d"), &running, Some("f"), PREWARM_CAP);
     assert_eq!(picked, vec!["d".to_string(), "a".to_string()]);
+  }
+
+  #[test]
+  fn usage_refresh_throttles_per_account() {
+    assert!(usage_refresh_due(None, 1_000));
+    assert!(!usage_refresh_due(Some(1_000), 1_000 + 239_999));
+    assert!(usage_refresh_due(Some(1_000), 1_000 + 240_000));
+    assert!(!usage_refresh_due(Some(5_000), 4_000)); // clock skew
   }
 
   #[test]
