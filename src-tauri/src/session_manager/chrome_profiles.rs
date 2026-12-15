@@ -60,7 +60,7 @@ impl SessionManager {
     #[cfg(windows)]
     if account.chrome_docked {
       let warning = self
-        .ensure_docked_chrome(app, &account, proxy.as_ref(), setup_extension, true)
+        .ensure_docked_chrome(app, &account, proxy.as_ref(), setup_extension, true, None)
         .await?;
       let mut status = chrome_profiles::status(
         &app_data_dir,
@@ -84,6 +84,7 @@ impl SessionManager {
       proxy.as_ref(),
       setup_extension,
       false,
+      None,
     )?;
     #[cfg(windows)]
     self
@@ -139,7 +140,7 @@ impl SessionManager {
             state.closed_uuid = None;
           }
         }
-        // The reconciliation loop docks it within ~200ms if active.
+        // The reconciliation loop docks it within ~100ms if active.
       } else {
         self.undock_chrome_window(&uuid, true);
       }
@@ -330,6 +331,7 @@ impl SessionManager {
     proxy: Option<&Url>,
     setup_extension: bool,
     foreground: bool,
+    show_override: Option<bool>,
   ) -> Result<Option<String>, String> {
     let uuid = account.uuid.clone();
     // Explicit open re-arms a user-closed docked window.
@@ -345,7 +347,10 @@ impl SessionManager {
       .dock_rect_for_app(app)
       .await
       .ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
-    let should_show = self.dock_should_show(&uuid).await;
+    let should_show = match show_override {
+      Some(show) => show,
+      None => self.dock_should_show(&uuid).await,
+    };
 
     // Existing tracked window: re-dock and show/hide.
     {
@@ -388,7 +393,7 @@ impl SessionManager {
     }
 
     let result = self
-      .launch_and_dock_chrome(app, account, proxy, setup_extension, foreground)
+      .launch_and_dock_chrome(app, account, proxy, setup_extension, foreground, rect, should_show)
       .await;
     if let Ok(mut state) = self.chrome_dock.lock() {
       if state.launching_uuid.as_deref() == Some(uuid.as_str()) {
@@ -399,6 +404,7 @@ impl SessionManager {
   }
 
   #[cfg(windows)]
+  #[allow(clippy::too_many_arguments)]
   async fn launch_and_dock_chrome(
     &self,
     app: &AppHandle,
@@ -406,12 +412,25 @@ impl SessionManager {
     proxy: Option<&Url>,
     setup_extension: bool,
     foreground: bool,
+    rect: chrome_profiles::DockRect,
+    show_hint: bool,
   ) -> Result<Option<String>, String> {
     let uuid = account.uuid.clone();
     let (app_data_dir, _, _) = self
       .chrome_profile_context(account.provider_id.as_str(), &uuid)
       .await?;
     let before = crate::chrome_dock::chrome_windows();
+    // Pre-warmed/hidden accounts start offscreen at dock size so they
+    // never flash over the pane; they are moved to the dock rect (still
+    // hidden) as soon as their window is captured.
+    let geometry = if show_hint {
+      rect
+    } else {
+      chrome_profiles::DockRect {
+        x: rect.x - rect.width - 400,
+        ..rect
+      }
+    };
     let status = chrome_profiles::launch(
       &app_data_dir,
       &uuid,
@@ -420,6 +439,7 @@ impl SessionManager {
       proxy,
       setup_extension,
       true,
+      Some(geometry),
     )?;
     let main_hwnd = Self::main_window_hwnd(app).ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
     for _ in 0..60 {
@@ -447,6 +467,17 @@ impl SessionManager {
           }
           state.visible_uuid = Some(uuid.clone());
         } else {
+          if let Some(rect) = rect {
+            crate::chrome_dock::move_window(
+              hwnd,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              false,
+              false,
+            );
+          }
           crate::chrome_dock::hide_window(hwnd);
         }
         state.windows.insert(uuid.clone(), window);
@@ -470,12 +501,209 @@ impl SessionManager {
       state.loop_started = true;
     }
     let mgr = Arc::clone(self);
+    let app_loop = app.clone();
     tauri::async_runtime::spawn(async move {
       loop {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        mgr.reconcile_chrome_dock(&app).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        mgr.reconcile_chrome_dock(&app_loop).await;
       }
     });
+    // Pre-warm every docked Muse account hidden in the background so
+    // the first switch to each is already running and connected,
+    // instead of cold-launching Chrome + muse.ai on selection.
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+      mgr.prewarm_docked_accounts(&app).await;
+    });
+  }
+
+  /// Launch docked Muse accounts hidden, staggered to avoid a CPU
+  /// spike, capped (each is a full browser process tree). Respects
+  /// separate-window mode and windows the user closed this session.
+  #[cfg(windows)]
+  async fn prewarm_docked_accounts(self: &Arc<Self>, app: &AppHandle) {
+    let (accounts, active_uuid) = {
+      let locked = self.inner.lock().await;
+      let accounts: Vec<(AccountRecord, Option<Url>)> = locked
+        .store
+        .accounts
+        .iter()
+        .map(|account| {
+          let proxy = Self::resolve_account_effective_proxy(&locked.store, account)
+            .ok()
+            .flatten();
+          (account.clone(), proxy)
+        })
+        .collect();
+      let active_uuid = locked
+        .active_slot
+        .as_ref()
+        .map(|slot| slot.account_key.uuid.clone());
+      (accounts, active_uuid)
+    };
+    let summary: Vec<(String, bool, bool)> = accounts
+      .iter()
+      .map(|(a, _)| (a.uuid.clone(), a.provider_id.is_muse(), a.chrome_docked))
+      .collect();
+    let (running, user_closed) = match self.chrome_dock.lock() {
+      Ok(state) => (
+        state
+          .windows
+          .iter()
+          .filter(|(_, w)| crate::chrome_dock::is_window(w.hwnd))
+          .map(|(uuid, _)| uuid.clone())
+          .collect::<std::collections::HashSet<String>>(),
+        state.closed_uuid.clone(),
+      ),
+      Err(_) => return,
+    };
+    let candidates = crate::chrome_dock::prewarm_candidates(
+      &summary,
+      active_uuid.as_deref(),
+      &running,
+      user_closed.as_deref(),
+      crate::chrome_dock::PREWARM_CAP,
+    );
+    for (index, uuid) in candidates.iter().enumerate() {
+      if index > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+      }
+      // Re-check before each launch: the user may have closed this
+      // account's window, switched it to separate-window mode, or
+      // removed it while earlier accounts were warming up.
+      let still_docked = {
+        let locked = self.inner.lock().await;
+        locked.store.accounts.iter().any(|a| {
+          a.uuid == *uuid && a.provider_id.is_muse() && a.chrome_docked
+        })
+      };
+      let closed = match self.chrome_dock.lock() {
+        Ok(state) => state.closed_uuid.as_deref() == Some(uuid.as_str()),
+        Err(_) => return,
+      };
+      if !still_docked || closed {
+        continue;
+      }
+      if let Some((account, proxy)) = accounts.iter().find(|(a, _)| &a.uuid == uuid) {
+        let _ = self
+          .ensure_docked_chrome(app, account, proxy.as_ref(), false, false, None)
+          .await;
+      }
+    }
+  }
+
+  /// Instant dock handling in the switch path itself, before the
+  /// WebView switch work: a pre-warmed account's Chrome is shown/raised
+  /// immediately (no reconciliation-tick wait, no reload), other
+  /// accounts hide immediately, and a not-yet-running account starts
+  /// launching in the background right away.
+  #[cfg(windows)]
+  pub(crate) async fn instant_dock_on_switch(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: &AccountKey,
+  ) {
+    let (target, modal_active) = {
+      let locked = self.inner.lock().await;
+      let target = if key.provider_id.is_muse() {
+        locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid && a.chrome_docked)
+          .map(|account| {
+            let proxy = Self::resolve_account_effective_proxy(&locked.store, account)
+              .ok()
+              .flatten();
+            (account.clone(), proxy)
+          })
+      } else {
+        None
+      };
+      (target, locked.modal_active)
+    };
+    let Some((account, proxy)) = target else {
+      // Non-Muse / separate-window target: hide docked Chrome now.
+      if let Ok(mut state) = self.chrome_dock.lock() {
+        for window in state.windows.values() {
+          if window.docked_style {
+            crate::chrome_dock::hide_window(window.hwnd);
+          }
+        }
+        state.visible_uuid = None;
+      }
+      return;
+    };
+    if modal_active {
+      return; // The loop shows it once the modal closes.
+    }
+    let uuid = account.uuid.clone();
+    let main_hwnd = Self::main_window_hwnd(app);
+    // Only raise over the pane while the app (or its docked Chrome) is
+    // in front; otherwise the loop handles it on return to the app.
+    let foreground_hwnd = crate::chrome_dock::foreground_hwnd();
+    let app_in_front = foreground_hwnd == 0
+      || Some(foreground_hwnd) == main_hwnd
+      || (main_hwnd.is_some()
+        && crate::chrome_dock::root_window(foreground_hwnd) == main_hwnd.unwrap_or(0))
+      || match self.chrome_dock.lock() {
+        Ok(state) => state
+          .windows
+          .values()
+          .any(|w| w.hwnd == foreground_hwnd),
+        Err(_) => false,
+      };
+    if !app_in_front {
+      return;
+    }
+    let rect = self.dock_rect_for_app(app).await;
+    let mut launch_needed = false;
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      // Switching to an account re-arms a window closed earlier.
+      if state.last_active_uuid.as_deref() != Some(uuid.as_str()) {
+        state.closed_uuid = None;
+        state.last_active_uuid = Some(uuid.clone());
+      }
+      for (other_uuid, window) in state.windows.iter() {
+        if other_uuid != &uuid && window.docked_style {
+          crate::chrome_dock::hide_window(window.hwnd);
+        }
+      }
+      let tracked_alive = state
+        .windows
+        .get(&uuid)
+        .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd));
+      if tracked_alive {
+        if let Some(window) = state.windows.get_mut(&uuid) {
+          if let (Some(main_hwnd), Some(rect)) = (main_hwnd, rect) {
+            crate::chrome_dock::apply_docked_style(window, main_hwnd);
+            crate::chrome_dock::move_window(
+              window.hwnd,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              true,
+              true,
+            );
+          }
+        }
+        state.visible_uuid = Some(uuid.clone());
+      } else {
+        state.windows.remove(&uuid);
+        launch_needed = state.launching_uuid.is_none();
+      }
+    }
+    if launch_needed {
+      let mgr = Arc::clone(self);
+      let app = app.clone();
+      tauri::async_runtime::spawn(async move {
+        let _ = mgr
+          .ensure_docked_chrome(&app, &account, proxy.as_ref(), false, false, Some(true))
+          .await;
+      });
+    }
   }
 
   #[cfg(windows)]
@@ -644,7 +872,7 @@ impl SessionManager {
       }
       crate::chrome_dock::DockAction::Launch => {
         if let Err(err) = self
-          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false)
+          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false, None)
           .await
         {
           if let Ok(mut state) = self.chrome_dock.lock() {

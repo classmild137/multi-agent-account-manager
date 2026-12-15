@@ -116,6 +116,48 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
   DockAction::Show { raise: true }
 }
 
+/// Cap on accounts pre-warmed at startup: every pre-warmed account is a
+/// full Chrome/Edge process tree, so beyond this the RAM cost outweighs
+/// the instant-switch benefit; the rest launch on first selection.
+pub const PREWARM_CAP: usize = 8;
+
+/// Which docked Muse accounts to launch hidden at startup so switching
+/// to them is instant. Active account first, then store order; skips
+/// non-Muse, separate-window, already-running, and user-closed (this
+/// session) accounts; capped at `cap`.
+pub fn prewarm_candidates(
+  accounts: &[(String, bool, bool)], // (uuid, is_muse, chrome_docked)
+  active_uuid: Option<&str>,
+  running: &std::collections::HashSet<String>,
+  user_closed: Option<&str>,
+  cap: usize,
+) -> Vec<String> {
+  let mut ordered: Vec<&(String, bool, bool)> = accounts.iter().collect();
+  ordered.sort_by_key(|(uuid, _, _)| {
+    if Some(uuid.as_str()) == active_uuid {
+      0
+    } else {
+      1
+    }
+  });
+  let mut out: Vec<String> = Vec::new();
+  for (uuid, is_muse, chrome_docked) in ordered {
+    if out.len() >= cap {
+      break;
+    }
+    if !is_muse || !chrome_docked {
+      continue;
+    }
+    if running.contains(uuid) || Some(uuid.as_str()) == user_closed {
+      continue;
+    }
+    if !out.contains(uuid) {
+      out.push(uuid.clone());
+    }
+  }
+  out
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -232,6 +274,38 @@ mod tests {
       ..base()
     };
     assert_eq!(dock_tick_action(modal), DockAction::Hide);
+  }
+
+  fn acct(uuid: &str, muse: bool, docked: bool) -> (String, bool, bool) {
+    (uuid.to_string(), muse, docked)
+  }
+
+  #[test]
+  fn prewarm_active_first_skips_ineligible() {
+    let accounts = vec![
+      acct("a", true, true),
+      acct("b", true, false), // separate window
+      acct("c", false, true), // non-Muse
+      acct("d", true, true),
+      acct("e", true, true), // already running
+      acct("f", true, true), // user-closed this session
+    ];
+    let running: std::collections::HashSet<String> = ["e".to_string()].into_iter().collect();
+    let picked = prewarm_candidates(&accounts, Some("d"), &running, Some("f"), PREWARM_CAP);
+    assert_eq!(picked, vec!["d".to_string(), "a".to_string()]);
+  }
+
+  #[test]
+  fn prewarm_respects_cap_and_dedupes() {
+    let accounts: Vec<_> = (0..12)
+      .map(|i| acct(&format!("u{i}"), true, true))
+      .chain([acct("u0", true, true)])
+      .collect();
+    let running = std::collections::HashSet::new();
+    let picked = prewarm_candidates(&accounts, None, &running, None, PREWARM_CAP);
+    assert_eq!(picked.len(), PREWARM_CAP);
+    assert_eq!(picked[0], "u0");
+    assert_eq!(picked[PREWARM_CAP - 1], format!("u{}", PREWARM_CAP - 1));
   }
 }
 

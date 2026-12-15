@@ -84,3 +84,16 @@ manual), folder instalasi standar Chrome lalu Edge di `Program Files`,
 Windows untuk `chrome.exe` dan `msedge.exe`. Bila keduanya tidak ada,
 pembuatan akun tetap berhasil dan aplikasi menampilkan pemberitahuan
 untuk mencoba lagi dari pengaturan akun.
+
+## Pindah akun langsung konek (pre-warm)
+
+Saat aplikasi dibuka, semua akun Muse mode nempel (maksimal 8, akun aktif
+duluan, bergiliran supaya CPU tidak melonjak) dijalankan Chrome/Edge-nya
+di latar belakang dalam keadaan tersembunyi, jadi saat pindah akun,
+Chrome akun itu sudah berjalan dan sudah konek — panel kanan langsung
+berganti tanpa menunggu Chrome dibuka atau muse.ai dimuat ulang.
+Jendela tersembunyi juga dijaga tetap bangun (flag anti-throttling
+Chromium) supaya sesi Muse/ekstensinya tidak tidur. Konsekuensinya,
+pemakaian RAM/CPU lebih besar karena tiap akun adalah proses browser
+sendiri. Akun mode jendela terpisah dan akun yang jendelanya ditutup
+manual dalam sesi ini tidak di-pre-warm.

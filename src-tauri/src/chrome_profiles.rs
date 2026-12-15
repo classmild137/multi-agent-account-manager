@@ -281,13 +281,45 @@ pub fn chrome_proxy_arg(proxy: Option<&url::Url>) -> (Option<String>, Option<Str
   }
 }
 
-pub fn chrome_args(profile_dir: &Path, proxy_arg: Option<&str>, urls: &[&str]) -> Vec<String> {
+/// Chromium flags (valid in both Chrome and Edge) that keep a hidden or
+/// occluded docked window's page and extension awake, so switching back
+/// to the account does not wait for timers/renderers to un-throttle and
+/// the Muse session to reconnect.
+pub const KEEP_ALIVE_ARGS: [&str; 4] = [
+  "--disable-background-timer-throttling",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-renderer-backgrounding",
+  "--disable-features=CalculateNativeWinOcclusion",
+];
+
+pub fn chrome_args(
+  profile_dir: &Path,
+  proxy_arg: Option<&str>,
+  urls: &[&str],
+  keep_alive: bool,
+  geometry: Option<DockRect>,
+) -> Vec<String> {
   let mut args = vec![
     format!("--user-data-dir={}", profile_dir.display()),
     "--profile-directory=Default".to_string(),
     "--no-first-run".to_string(),
     "--no-default-browser-check".to_string(),
   ];
+  if keep_alive {
+    for flag in KEEP_ALIVE_ARGS {
+      args.push(flag.to_string());
+    }
+  }
+  if let Some(rect) = geometry {
+    // Start at (or offscreen from) the dock geometry so a pre-warmed
+    // hidden account does not flash a default-sized window first.
+    args.push(format!("--window-position={},{}", rect.x, rect.y));
+    args.push(format!(
+      "--window-size={},{}",
+      rect.width.max(320),
+      rect.height.max(240)
+    ));
+  }
   if let Some(proxy) = proxy_arg {
     args.push(format!("--proxy-server={proxy}"));
   }
@@ -417,6 +449,7 @@ pub fn launch(
   proxy: Option<&url::Url>,
   setup_extension: bool,
   docked: bool,
+  geometry: Option<DockRect>,
 ) -> Result<ChromeProfileStatus, String> {
   if !cfg!(windows) {
     return Err("专属 Chrome 配置文件目前仅支持 Windows".to_string());
@@ -434,7 +467,7 @@ pub fn launch(
     vec![MUSE_HOME_URL]
   };
   let (proxy_arg, warning) = chrome_proxy_arg(proxy);
-  let args = chrome_args(&dir, proxy_arg.as_deref(), &urls);
+  let args = chrome_args(&dir, proxy_arg.as_deref(), &urls, docked, geometry);
   std::process::Command::new(&browser.path)
     .args(&args)
     .spawn()
@@ -480,11 +513,32 @@ mod tests {
   #[test]
   fn args_isolate_profile_and_open_setup_first() {
     let dir = Path::new("C:\\data\\chrome-profiles\\abc");
-    let args = chrome_args(dir, None, &[MUSE_EXTENSION_URL, MUSE_HOME_URL]);
+    let args = chrome_args(dir, None, &[MUSE_EXTENSION_URL, MUSE_HOME_URL], true, None);
     assert!(args[0].starts_with("--user-data-dir="));
     assert!(args.contains(&"--profile-directory=Default".to_string()));
+    for flag in KEEP_ALIVE_ARGS {
+      assert!(args.contains(&flag.to_string()), "missing {flag}");
+    }
     assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);
     assert_eq!(args[args.len() - 1], MUSE_HOME_URL);
+    // Separate-window launches stay a normal browser window.
+    let plain = chrome_args(dir, None, &[MUSE_HOME_URL], false, None);
+    assert!(!plain.iter().any(|a| a.starts_with("--disable-background")));
+    // Pre-warm geometry is passed through before the URLs.
+    let geo = chrome_args(
+      dir,
+      None,
+      &[MUSE_HOME_URL],
+      true,
+      Some(DockRect {
+        x: -1400,
+        y: 80,
+        width: 900,
+        height: 748,
+      }),
+    );
+    assert!(geo.contains(&"--window-position=-1400,80".to_string()));
+    assert!(geo.contains(&"--window-size=900,748".to_string()));
   }
 
   #[test]

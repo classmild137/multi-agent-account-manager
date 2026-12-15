@@ -305,6 +305,12 @@ impl SessionManager {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
     let key = AccountKey { provider_id, uuid };
+    // Show the target account's pre-warmed docked Chrome immediately,
+    // before any WebView switch work, so switching feels instant and
+    // already connected. The reconciliation loop corrects state if the
+    // switch itself fails.
+    #[cfg(windows)]
+    self.instant_dock_on_switch(app, &key).await;
     self.switch_account_internal(app, key, false).await
   }
 
