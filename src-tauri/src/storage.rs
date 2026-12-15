@@ -1730,6 +1730,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         cookie_session_only,
         lightweight_chat,
         chrome_docked,
+        chrome_only: item_obj
+          .get("chromeOnly")
+          .or_else(|| item_obj.get("chrome_only"))
+          .and_then(|v| v.as_bool())
+          .unwrap_or(false),
         cue_agents,
         active_cue_agent_uid,
       });
