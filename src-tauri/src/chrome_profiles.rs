@@ -618,6 +618,11 @@ pub fn chrome_args(
     "--profile-directory=Default".to_string(),
     "--no-first-run".to_string(),
     "--no-default-browser-check".to_string(),
+    // Power-loss resilience: restore previous tabs after an unclean
+    // shutdown (outage) instead of a fresh start, without the
+    // crash-restore bubble blocking the docked pane.
+    "--restore-last-session".to_string(),
+    "--hide-crash-restore-bubble".to_string(),
   ];
   if keep_alive {
     for flag in KEEP_ALIVE_ARGS.iter() {
@@ -858,6 +863,9 @@ mod tests {
     assert!(args
       .iter()
       .any(|a| a.starts_with("--load-extension=") && a.contains("chrome-usage-extension")));
+    // Power-loss resilience: restore previous tabs, no crash bubble.
+    assert!(args.contains(&"--restore-last-session".to_string()));
+    assert!(args.contains(&"--hide-crash-restore-bubble".to_string()));
     // Google sign-in must work in the profile: no automation flags.
     assert!(!has_automation_flag(&args));
     assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);

@@ -122,3 +122,25 @@ lain menutupinya secara normal, panel tidak melayang di atas aplikasi
 lain). Balik ke Diehao, panel sudah ada di tempatnya. Panel hanya
 disembunyikan saat modal aplikasi terbuka, group chat/akun non-Muse
 dipilih, atau saat pindah akun (berganti ke panel akun lain).
+
+## Mode 24/7 dan jam tenang
+
+Mode 24/7 (default menyala, toggle di Pengaturan umum) membuat Diehao
+siap kerja sepanjang hari selama PC menyala:
+
+- Di luar jam tenang: sistem dicegah sleep (layar boleh mati),
+  Diehao otomatis start saat login Windows dan pre-warm akun, dan
+  profil Chrome yang crash/ditutup otomatis dijalankan lagi dengan
+  backoff (maksimal 5 percobaan) sambil memulihkan tab sebelumnya
+  (`--restore-last-session`), termasuk setelah mati listrik.
+- Jam tenang default 23:00–08:00 (bisa diubah di pengaturan):
+  sleep/shutdown tidak dicegah dan watchdog tidak menjalankan ulang
+  profil, menghormati jadwal PC mati malam hari.
+- Saat PC benar-benar mati, profil Chrome lokal tidak bisa bekerja;
+  pekerjaan malam hari harus jalan di cloud/tugas terjadwal Muse,
+  atau di mini PC/VPS yang selalu menyala.
+- Agar PC menyala sendiri setelah listrik kembali, aktifkan di
+  BIOS/UEFI pengaturan "Restore on AC Power Loss / AC Back" ke
+  Power On (aplikasi tidak bisa menyalakan PC yang mati), atau
+  gunakan UPS. Aksi tutup lid/tombol power mengikuti pengaturan
+  daya Windows.

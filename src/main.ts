@@ -364,6 +364,9 @@ type ModalMode =
       kind: "settings";
       tab: SettingsTab;
       minimizeToTray: boolean;
+      alwaysOnEnabled: boolean;
+      alwaysOnQuietStart: string;
+      alwaysOnQuietEnd: string;
       globalShortcut: string;
       autoApprove: boolean;
       isolateSameProxyKeepAlive: boolean;
@@ -6934,6 +6937,24 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <span class="setting-label">${tHtml("关闭主窗口时最小化到系统托盘")}</span>
         <input id="modal-tray-checkbox" class="setting-checkbox" type="checkbox" ${modal.minimizeToTray ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
+      ${state.platform === "windows" ? `
+      <label class="setting-row" for="modal-always-on-checkbox">
+        <span class="setting-label">${tHtml("24/7 模式（防睡眠 + 开机自启 + 守护 Chrome）")}</span>
+        <input id="modal-always-on-checkbox" class="setting-checkbox" type="checkbox" ${modal.alwaysOnEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <label class="modal-desc" for="modal-quiet-start">${tHtml("安静时段（关机休息时间，不防睡眠、不守护重启）")}</label>
+          <span class="shortcut-status-pill ${modal.alwaysOnEnabled ? "ok" : ""}">${escapeHtml(modal.alwaysOnEnabled ? t("24/7 已开启") : t("24/7 已关闭"))}</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="modal-quiet-start" class="modal-input" type="time" value="${escapeHtml(modal.alwaysOnQuietStart)}" ${saving || !modal.alwaysOnEnabled ? "disabled" : ""} />
+          <span>–</span>
+          <input id="modal-quiet-end" class="modal-input" type="time" value="${escapeHtml(modal.alwaysOnQuietEnd)}" ${saving || !modal.alwaysOnEnabled ? "disabled" : ""} />
+        </div>
+        <div class="modal-hint">${tHtml("安静时段外：防止系统睡眠（屏幕可熄）、Windows 登录后自动启动并预热账号、Chrome 配置文件崩溃/被关自动重启并恢复标签页。安静时段内不阻止睡眠或关机。电脑完全关机时本地 Chrome 无法工作，夜间任务请用云端定时任务；合盖/电源键动作由 Windows 电源设置决定。")}</div>
+      </div>
+      ` : ""}
       <div class="setting-field">
         <div class="setting-field-head">
           <label class="modal-desc" for="modal-download-directory">${tHtml("文件下载位置")}</label>
@@ -16105,6 +16126,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       kind: "settings",
       tab: initialTab,
       minimizeToTray: state.settings.minimizeToTray,
+      alwaysOnEnabled: state.settings.alwaysOnEnabled ?? true,
+      alwaysOnQuietStart: state.settings.alwaysOnQuietStart ?? "23:00",
+      alwaysOnQuietEnd: state.settings.alwaysOnQuietEnd ?? "08:00",
       globalShortcut: state.settings.globalShortcut,
       autoApprove: Boolean(state.settings.autoApprove),
       isolateSameProxyKeepAlive: Boolean(state.settings.isolateSameProxyKeepAlive),
@@ -19494,6 +19518,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector<HTMLInputElement>("#modal-always-on-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.alwaysOnEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      render();
+    }
+  });
+  document.querySelector<HTMLInputElement>("#modal-quiet-start")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.alwaysOnQuietStart = (ev.currentTarget as HTMLInputElement).value || "23:00";
+    }
+  });
+  document.querySelector<HTMLInputElement>("#modal-quiet-end")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.alwaysOnQuietEnd = (ev.currentTarget as HTMLInputElement).value || "08:00";
+    }
+  });
+
   document.querySelector<HTMLInputElement>("#modal-auto-approve-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.autoApprove = (ev.currentTarget as HTMLInputElement).checked;
@@ -21188,6 +21229,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             ? currentModal.downloadDirectory
             : undefined,
         });
+        const alwaysOnChanged =
+          Boolean(snapshot) &&
+          snapshot!.platform === "windows" &&
+          ((snapshot!.settings.alwaysOnEnabled ?? true) !== currentModal.alwaysOnEnabled ||
+            (snapshot!.settings.alwaysOnQuietStart ?? "23:00") !== currentModal.alwaysOnQuietStart ||
+            (snapshot!.settings.alwaysOnQuietEnd ?? "08:00") !== currentModal.alwaysOnQuietEnd);
+        if (saved && alwaysOnChanged) {
+          saved = await callCommand("set_always_on_mode", {
+            enabled: currentModal.alwaysOnEnabled,
+            quietStart: currentModal.alwaysOnQuietStart,
+            quietEnd: currentModal.alwaysOnQuietEnd,
+          });
+        }
         if (saved && bridgeChanged) {
           try {
             const bridgeRes = await invoke<BrowserBridgeUpdateResponse>(

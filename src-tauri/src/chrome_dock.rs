@@ -40,6 +40,17 @@ pub struct ChromeDockState {
   /// Per-account token the companion extension must present; generated
   /// per app run and written only into that account's extension copy.
   pub usage_tokens: HashMap<String, String>,
+  /// 24/7 watchdog relaunch bookkeeping per account.
+  pub watchdog: HashMap<String, WatchdogEntry>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WatchdogEntry {
+  pub attempts: u32,
+  pub next_retry_ms: u64,
+  /// When the current window was first observed alive; attempts
+  /// reset after a stable minute.
+  pub alive_since_ms: Option<u64>,
 }
 
 #[cfg(not(windows))]

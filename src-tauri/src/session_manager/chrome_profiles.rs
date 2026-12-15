@@ -150,6 +150,67 @@ impl SessionManager {
     Ok(snap)
   }
 
+  /// 24/7 mode toggle + quiet hours (Windows). Persists settings,
+  /// syncs the HKCU Run autostart entry, and applies keep-awake
+  /// immediately (outside quiet hours). During quiet hours sleep is
+  /// not prevented and the watchdog does not relaunch profiles.
+  pub async fn set_always_on_mode(
+    &self,
+    app: &AppHandle,
+    enabled: bool,
+    quiet_start: &str,
+    quiet_end: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let start = crate::always_on::parse_hhmm(quiet_start)
+      .ok_or_else(|| "安静时段开始时间格式应为 HH:MM".to_string())?;
+    let end = crate::always_on::parse_hhmm(quiet_end)
+      .ok_or_else(|| "安静时段结束时间格式应为 HH:MM".to_string())?;
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.always_on_enabled = enabled;
+      locked.store.settings.always_on_quiet_start = crate::always_on::format_hhmm(start);
+      locked.store.settings.always_on_quiet_end = crate::always_on::format_hhmm(end);
+      locked.persist_metadata()?;
+      self.mark_store_dirty();
+      locked.notice = Some(if enabled {
+        format!(
+          "24/7 模式已开启：{}–{} 安静时段外防止系统睡眠、开机自动启动并守护 Chrome 配置文件；安静时段内不阻止睡眠。电脑完全关机时本地 Chrome 无法工作，夜间任务请用云端定时任务。",
+          crate::always_on::format_hhmm(start),
+          crate::always_on::format_hhmm(end)
+        )
+      } else {
+        "24/7 模式已关闭：恢复正常睡眠，不再开机自动启动或守护重启 Chrome。".to_string()
+      });
+      Self::snapshot_from_locked(&locked)
+    };
+    #[cfg(windows)]
+    {
+      // Autostart sync failure should not lose the saved setting;
+      // surface it as a notice instead.
+      if let Err(err) = crate::always_on::sync_autostart(enabled) {
+        let snap = {
+          let mut locked = self.inner.lock().await;
+          locked.notice = Some(format!("24/7 设置已保存，但开机自动启动同步失败：{err}"));
+          Self::snapshot_from_locked(&locked)
+        };
+        self.emit_snapshot(app, &snap);
+        return Ok(snap);
+      }
+      crate::always_on::set_keep_awake(crate::always_on::protections_active(
+        enabled,
+        crate::always_on::local_minutes_now(),
+        start,
+        end,
+      ));
+      if let Ok(mut state) = self.chrome_dock.lock() {
+        state.watchdog.clear();
+        state.closed_uuid = None;
+      }
+    }
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   /// Called right after a Muse account is created on Windows: create its
   /// Chrome profile and open the extension setup page in it (docked over
   /// the right pane by default), so logging in to a new account
@@ -235,6 +296,7 @@ impl SessionManager {
   /// captionless orphan windows survive the app.
   #[cfg(windows)]
   pub fn shutdown_chrome_dock(&self) {
+    crate::always_on::set_keep_awake(false);
     if let Ok(mut state) = self.chrome_dock.lock() {
       state.visible_uuid = None;
       for (_, mut window) in state.windows.drain() {
@@ -341,6 +403,7 @@ impl SessionManager {
         if state.closed_uuid.as_deref() == Some(uuid.as_str()) {
           state.closed_uuid = None;
         }
+        state.watchdog.remove(&uuid);
       }
     }
     let main_hwnd = Self::main_window_hwnd(app).ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
@@ -522,6 +585,20 @@ impl SessionManager {
         return;
       }
       state.loop_started = true;
+    }
+    // 24/7: sync the Windows-login autostart entry with the saved
+    // toggle (also self-heals the exe path after an update/move),
+    // so after a nightly shutdown or power outage the app starts
+    // itself at login and pre-warm resumes the accounts.
+    {
+      let mgr = Arc::clone(self);
+      tauri::async_runtime::spawn(async move {
+        let enabled = {
+          let locked = mgr.inner.lock().await;
+          locked.store.settings.always_on_enabled
+        };
+        let _ = crate::always_on::sync_autostart(enabled);
+      });
     }
     let mgr = Arc::clone(self);
     let app_loop = app.clone();
@@ -938,8 +1015,28 @@ impl SessionManager {
   #[cfg(windows)]
   async fn reconcile_chrome_dock(self: &Arc<Self>, app: &AppHandle) {
     // Desired docked account from app state.
-    let (active_uuid, desired) = {
+    let (active_uuid, desired, always_on, docked_accounts) = {
       let locked = self.inner.lock().await;
+      let always_on = (
+        locked.store.settings.always_on_enabled,
+        crate::always_on::parse_hhmm(&locked.store.settings.always_on_quiet_start)
+          .unwrap_or(23 * 60),
+        crate::always_on::parse_hhmm(&locked.store.settings.always_on_quiet_end)
+          .unwrap_or(8 * 60),
+      );
+      let docked_accounts: Vec<(AccountRecord, Option<Url>)> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.provider_id.is_muse() && a.chrome_docked)
+        .take(crate::chrome_dock::PREWARM_CAP)
+        .map(|account| {
+          let proxy = Self::resolve_account_effective_proxy(&locked.store, account)
+            .ok()
+            .flatten();
+          (account.clone(), proxy)
+        })
+        .collect();
       let active_uuid = locked
         .active_slot
         .as_ref()
@@ -967,8 +1064,21 @@ impl SessionManager {
             })
         })
       };
-      (active_uuid, desired)
+      (active_uuid, desired, always_on, docked_accounts)
     };
+
+    // 24/7 mode: outside quiet hours prevent system sleep (display
+    // may turn off) and watchdog-relaunch dead docked profiles.
+    // During quiet hours (default 23:00-08:00, the user's nightly
+    // PC-off period) neither applies: sleep/shutdown is never
+    // fought and profiles are not relaunched.
+    let protections_on = crate::always_on::protections_active(
+      always_on.0,
+      crate::always_on::local_minutes_now(),
+      always_on.1,
+      always_on.2,
+    );
+    crate::always_on::set_keep_awake(protections_on);
 
     let main_hwnd = Self::main_window_hwnd(app);
     let main_visible = app
@@ -1009,6 +1119,57 @@ impl SessionManager {
       }
       if desired_uuid.is_none() {
         state.visible_uuid = None;
+      }
+    }
+
+    // Watchdog (24/7, outside quiet hours): relaunch a docked
+    // profile whose Chrome died or was closed, with backoff and a
+    // retry cap. One launch per tick; separate-window and removed
+    // accounts are not in docked_accounts, so they are respected.
+    if protections_on {
+      let now = now_ms();
+      let mut launch_target: Option<(AccountRecord, Option<Url>)> = None;
+      if let Ok(mut state) = self.chrome_dock.lock() {
+        for (account, proxy) in &docked_accounts {
+          let alive = state
+            .windows
+            .get(&account.uuid)
+            .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd));
+          let entry = state.watchdog.entry(account.uuid.clone()).or_default();
+          if alive {
+            match entry.alive_since_ms {
+              None => entry.alive_since_ms = Some(now),
+              Some(since) if now.saturating_sub(since) >= 60_000 => {
+                entry.attempts = 0;
+                entry.next_retry_ms = 0;
+              }
+              _ => {}
+            }
+            continue;
+          }
+          entry.alive_since_ms = None;
+          if launch_target.is_none()
+            && state.launching_uuid.is_none()
+            && crate::always_on::watchdog_should_relaunch(
+              true,
+              entry.attempts,
+              entry.next_retry_ms,
+              now,
+            )
+          {
+            entry.next_retry_ms = now + crate::always_on::watchdog_delay_ms(entry.attempts);
+            entry.attempts += 1;
+            if state.closed_uuid.as_deref() == Some(account.uuid.as_str()) {
+              state.closed_uuid = None;
+            }
+            launch_target = Some((account.clone(), proxy.clone()));
+          }
+        }
+      }
+      if let Some((account, proxy)) = launch_target {
+        let _ = self
+          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false, None)
+          .await;
       }
     }
 

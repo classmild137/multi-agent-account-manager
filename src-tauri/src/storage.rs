@@ -535,11 +535,28 @@ pub struct McpToolTestResult {
   pub error: Option<String>,
 }
 
+pub fn default_quiet_start() -> String {
+  "23:00".to_string()
+}
+
+pub fn default_quiet_end() -> String {
+  "08:00".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
   #[serde(default = "default_true")]
   pub minimize_to_tray: bool,
+  /// 24/7 mode (Windows): prevent sleep outside quiet hours,
+  /// auto-start at Windows login, watchdog-relaunch docked Chrome
+  /// profiles. Default on; quiet hours default 23:00-08:00 local.
+  #[serde(default = "default_true")]
+  pub always_on_enabled: bool,
+  #[serde(default = "default_quiet_start")]
+  pub always_on_quiet_start: String,
+  #[serde(default = "default_quiet_end")]
+  pub always_on_quiet_end: String,
   #[serde(default = "default_global_shortcut")]
   pub global_shortcut: String,
   #[serde(default = "default_ui_zoom_percent")]
@@ -596,6 +613,9 @@ impl Default for AppSettings {
   fn default() -> Self {
     Self {
       minimize_to_tray: true,
+      always_on_enabled: true,
+      always_on_quiet_start: default_quiet_start(),
+      always_on_quiet_end: default_quiet_end(),
       global_shortcut: default_global_shortcut(),
       ui_zoom_percent: default_ui_zoom_percent(),
       download_directory: None,

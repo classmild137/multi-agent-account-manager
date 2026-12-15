@@ -1,3 +1,4 @@
+mod always_on;
 #[cfg(desktop)]
 mod browser_bridge;
 mod chrome_dock;
@@ -148,6 +149,23 @@ async fn set_account_chrome_docked(
   }
   mgr
     .set_account_chrome_docked(&app, &provider_id, &uuid, docked)
+    .await
+}
+
+#[tauri::command]
+async fn set_always_on_mode(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+  quiet_start: String,
+  quiet_end: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以修改 24/7 模式".to_string());
+  }
+  mgr
+    .set_always_on_mode(&app, enabled, &quiet_start, &quiet_end)
     .await
 }
 
@@ -3167,6 +3185,7 @@ pub fn run() {
       get_chrome_profile_status,
       open_account_chrome_profile,
       set_account_chrome_docked,
+      set_always_on_mode,
       rename_account,
       test_account_proxy,
       update_relay_proxy_settings,

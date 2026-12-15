@@ -266,6 +266,9 @@ export interface McpToolTestResult {
 
 export interface AppSettings {
   minimizeToTray: boolean;
+  alwaysOnEnabled?: boolean;
+  alwaysOnQuietStart?: string;
+  alwaysOnQuietEnd?: string;
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
