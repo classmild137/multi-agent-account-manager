@@ -71,11 +71,24 @@ impl SessionManager {
     raw_proxy_pool_id: Option<&str>,
     raw_proxy_pool_node_id: Option<&str>,
     proxy_via_relay: Option<bool>,
+    chrome_only_requested: bool,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    // Single-login mode: Windows Muse accounts only. The account record
+    // is just a label; the only sign-in happens once inside its docked
+    // Chrome/Edge profile, never in the built-in WebView.
+    let chrome_only = crate::chrome_profiles::chrome_only_effective(
+      cfg!(windows),
+      provider_id.is_muse(),
+      chrome_only_requested,
+    );
     let trimmed = raw_alias.trim();
     let (alias, auto_alias) = if trimmed.is_empty() {
-      ("待登录账号".to_string(), true)
+      if chrome_only {
+        ("Muse Chrome".to_string(), false)
+      } else {
+        ("待登录账号".to_string(), true)
+      }
     } else {
       (trimmed.to_string(), false)
     };
@@ -106,6 +119,11 @@ impl SessionManager {
     let cookie_raw_opt = raw_cookies
       .map(|s| s.trim())
       .filter(|s| !s.is_empty());
+    if chrome_only && cookie_raw_opt.is_some() {
+      return Err(
+        "单次登录模式不导入 Cookie：请在右侧 Chrome 面板里登录一次即可".to_string(),
+      );
+    }
 
     let (parsed_cookie_specs, cookie_hint, url_opt, spec_enabled_check) = {
       let spec = resolve_provider(&provider_id)
@@ -148,7 +166,10 @@ impl SessionManager {
         }
       };
 
-      let initial_auth = if parsed_cookie_specs.is_some() {
+      // Chrome-only accounts have no WebView session to be logged out
+      // of; Unknown keeps them out of group/usage flows without showing
+      // a fake "logged out" state.
+      let initial_auth = if parsed_cookie_specs.is_some() || chrome_only {
         AuthState::Unknown
       } else {
         AuthState::LoggedOut
@@ -186,6 +207,7 @@ impl SessionManager {
         cookie_session_only: false,
         lightweight_chat: provider_id.is_xiaodou() || provider_id.is_dot(),
         chrome_docked: true,
+        chrome_only,
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
       };
@@ -1489,6 +1511,18 @@ impl SessionManager {
     {
       return Err("账号归属核对失败，未找到可用的账号".to_string());
     }
+    if locked
+      .store
+      .accounts
+      .iter()
+      .any(|account| {
+        account.provider_id == key.provider_id
+          && account.uuid == key.uuid
+          && Self::is_chrome_only_account(account)
+      })
+    {
+      return Err("该账号为单次登录模式：没有内置网页会话，登录只保存在右侧 Chrome 面板里".to_string());
+    }
     let spec = resolve_provider(&provider_id)
       .ok_or_else(|| "未找到对应的服务配置".to_string())?;
     if !spec.info.enabled {
@@ -1904,6 +1938,9 @@ impl SessionManager {
         .iter()
         .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         .ok_or_else(|| "未找到对应的账号记录".to_string())?;
+      if Self::is_chrome_only_account(account) {
+        return Err("该账号为单次登录模式：没有内置网页会话，登录只保存在右侧 Chrome 面板里".to_string());
+      }
       let spec = resolve_provider(&provider_id)
         .ok_or_else(|| "未找到对应的服务配置".to_string())?;
       if !spec.info.enabled {

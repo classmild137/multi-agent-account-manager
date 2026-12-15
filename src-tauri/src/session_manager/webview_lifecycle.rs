@@ -616,6 +616,25 @@ impl SessionManager {
         if let Some(slot) = &locked.active_slot {
           if slot.committed && slot.account_key == key && !is_cold_start {
             #[cfg(desktop)]
+            {
+              // Clicking the already-selected docked Muse account is a
+              // recovery gesture: bring its Chrome pane back (re-show
+              // or relaunch) instead of leaving a blank right pane.
+              let docked_muse = cfg!(windows)
+                && key.provider_id.is_muse()
+                && locked.store.accounts.iter().any(|a| {
+                  a.provider_id == key.provider_id && a.uuid == key.uuid && a.chrome_docked
+                });
+              let snap = Self::snapshot_from_locked(&locked);
+              drop(locked);
+              if docked_muse {
+                let _ = self
+                  .open_account_chrome_profile(app, key.provider_id.as_str(), &key.uuid, false)
+                  .await;
+              }
+              return Ok(snap);
+            }
+            #[cfg(not(desktop))]
             return Ok(Self::snapshot_from_locked(&locked));
           }
         }
@@ -760,6 +779,38 @@ impl SessionManager {
           locked.notice = None;
           locked.prewarm_failed.remove(&key);
           self.hide_foreground_slot(app, next_seq, &mut locked).await;
+          if Self::is_chrome_only_account(&acc) {
+            // Single-login account: no WebView is ever created. The
+            // dock reconciliation loop shows this account's Chrome
+            // profile over the right pane; the manager stage behind it
+            // renders a placeholder card.
+            if let Some(entry) = locked.warm_pool.remove(&key) {
+              Self::close_warm_entry(app, entry);
+            }
+            let prev_last = locked.store.last_committed.clone();
+            locked.store.last_committed = Some(key.clone());
+            if let Err(err) = locked.persist_metadata() {
+              locked.store.last_committed = prev_last;
+              locked.notice = Some(format!("提交账号记录写盘失败: {err}"));
+              return Ok(Self::snapshot_from_locked(&locked));
+            }
+            locked
+              .last_active_per_provider
+              .insert(key.provider_id.clone(), key.clone());
+            let vid = self.view_counter.fetch_add(1, Ordering::SeqCst);
+            locked.active_slot = Some(ActiveSessionSlot {
+              account_key: key.clone(),
+              view_instance_id: vid,
+              switch_seq: next_seq,
+              committed: true,
+            });
+            self.active_view_id.store(vid, Ordering::SeqCst);
+            if let Some(main_win) = app.get_window("main") {
+              let _ = main_win.set_title(&format!("{} · {}", spec.info.short_name, acc.alias));
+            }
+            Self::apply_desktop_layout_locked(app, &locked);
+            return Ok(Self::snapshot_from_locked(&locked));
+          }
           if Self::uses_native_direct_stage(&acc) {
             if let Some(entry) = locked.warm_pool.remove(&key) {
               Self::close_warm_entry(app, entry);
@@ -2711,6 +2762,9 @@ impl SessionManager {
           };
           let is_eligible_cold = |a: &&AccountRecord| {
             if a.provider_id.is_cue() || a.provider_id.is_xiaodou() || a.provider_id.is_dot() || a.lightweight_chat {
+              return false;
+            }
+            if Self::is_chrome_only_account(a) {
               return false;
             }
             if !resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled) {

@@ -1,6 +1,17 @@
 use super::*;
 
 impl SessionManager {
+  /// Single-login Muse account: no built-in WebView session exists, the
+  /// docked Chrome/Edge profile is the only session. Never spawn a
+  /// WebView, identity watcher, or usage refresh for these.
+  pub(super) fn is_chrome_only_account(acc: &AccountRecord) -> bool {
+    crate::chrome_profiles::chrome_only_effective(
+      cfg!(windows),
+      acc.provider_id.is_muse(),
+      acc.chrome_only,
+    )
+  }
+
   pub(super) fn uses_native_direct_stage(acc: &AccountRecord) -> bool {
     acc.provider_id.is_cue()
       || acc.provider_id.is_xiaodou()
@@ -431,6 +442,12 @@ impl SessionManager {
         .iter()
         .position(|a| a.provider_id == provider_id && a.uuid == uuid)
         .ok_or_else(|| "未找到对应的账号记录".to_string())?;
+      if Self::is_chrome_only_account(&locked.store.accounts[idx]) {
+        return Err(
+          "该账号为单次登录模式：没有内置网页会话，登录只保存在右侧 Chrome 面板里"
+            .to_string(),
+        );
+      }
       let changed = locked.store.accounts[idx].lightweight_chat != enabled;
       let mut store_dirty = false;
       if changed {

@@ -116,6 +116,7 @@ type AccountDraft = {
   confirmClear?: boolean;
   lightweightChat?: boolean;
   chromeDocked?: boolean;
+  chromeOnly?: boolean;
 };
 
 const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
@@ -2861,6 +2862,9 @@ function resolveAccountPresence(
   resetText: string;
 } {
   const pageError = findAccountPageError(state, acc);
+  if (isChromeOnlyAccount(acc) && !pageError) {
+    return { state: "online", label: t("Chrome 面板"), resetText: "" };
+  }
   if (acc.authState === "logged_out" || Boolean(pageError)) {
     return {
       state: "offline",
@@ -4589,9 +4593,10 @@ function renderDesktopDetailDrawer(
   const lightweight = usesNativeDirectStage(acc);
   const presence = resolveAccountPresence(state, acc);
   const canToggleLightweight =
-    acc.providerId === "dot" ||
-    ((acc.providerId === "hark" || acc.providerId === "muse") &&
-      (acc.authState === "authenticated" || Boolean(acc.lightweightChat)));
+    !isChromeOnlyAccount(acc) &&
+    (acc.providerId === "dot" ||
+      ((acc.providerId === "hark" || acc.providerId === "muse") &&
+        (acc.authState === "authenticated" || Boolean(acc.lightweightChat))));
 
   return `
     <aside class="wx-detail-drawer">
@@ -4602,7 +4607,7 @@ function renderDesktopDetailDrawer(
             <span class="wx-drawer-name" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             <span class="wx-brand-tag">${escapeHtml(prov ? localizeProviderShortName(prov) : acc.providerId)}</span>
           </div>
-          <div class="wx-drawer-kv"><span>${tHtml("运行模式")}</span><strong>${acc.providerId === "cue" || acc.providerId === "xiaodou" ? t("⚡ 纯原生协议") : lightweight ? t("⚡ 轻量原生协议") : t("网页隔离模式")}</strong></div>
+          <div class="wx-drawer-kv"><span>${tHtml("运行模式")}</span><strong>${isChromeOnlyAccount(acc) ? t("Chrome 面板 · 单次登录") : acc.providerId === "cue" || acc.providerId === "xiaodou" ? t("⚡ 纯原生协议") : lightweight ? t("⚡ 轻量原生协议") : t("网页隔离模式")}</strong></div>
           <div class="wx-drawer-kv"><span>${tHtml("账号状态")}</span><strong class="${presence.state === "offline" || presence.state === "limited" ? "text-warn" : ""}" title="${escapeHtml(`${presence.label}${presence.resetText ? ` (${presence.resetText})` : ""}`)}">${escapeHtml(presence.label)}${presence.resetText ? ` (${escapeHtml(presence.resetText)})` : ""}</strong></div>
           ${cookieExp ? `<div class="wx-drawer-kv"><span>Cookie</span><strong class="${cookieExp.tone === "critical" || cookieExp.tone === "expired" ? "text-warn" : ""}" title="${escapeHtml(cookieExp.tooltip)}">${escapeHtml(cookieExp.shortText)}</strong></div>` : ""}
         </div>
@@ -4634,12 +4639,14 @@ function renderDesktopDetailDrawer(
           }
           ${
             acc.providerId !== "cue" &&
+            !isChromeOnlyAccount(acc) &&
             (supportsAccountProxy(state.platform) || isMobilePlatform(state.platform))
               ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("复制 Cookie")}</button>`
               : ""
           }
+          ${isChromeOnlyAccount(acc) ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-open-chrome-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("打开该账号的专属 Chrome")}</button>` : `
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("刷新账号页面")}</button>
-          <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理会话并重登")}</button>
+          <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理会话并重登")}</button>`}
           ${
             acc.providerId === "cue"
               ? `<button id="cue-browser-login-btn" class="wx-drawer-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("重新授权登录")}</button>
@@ -4721,11 +4728,15 @@ function renderDesktopStageArea(
       : activeAcc.proxyUrl
         ? t("独立代理")
         : "";
+    const chromeOnlyStage = isChromeOnlyAccount(activeAcc);
     const supportsLightweight =
-      activeAcc.providerId === "dot" ||
-      ((activeAcc.providerId === "hark" || activeAcc.providerId === "muse") &&
-        (activeAcc.authState === "authenticated" || Boolean(activeAcc.lightweightChat)));
-    const modeHtml = supportsLightweight
+      !chromeOnlyStage &&
+      (activeAcc.providerId === "dot" ||
+        ((activeAcc.providerId === "hark" || activeAcc.providerId === "muse") &&
+          (activeAcc.authState === "authenticated" || Boolean(activeAcc.lightweightChat))));
+    const modeHtml = chromeOnlyStage
+      ? `<span class="wx-stage-mode-pill webview">${tHtml("Chrome 面板 · 单次登录")}</span>`
+      : supportsLightweight
       ? `
         <div class="wx-mode-seg" role="group" aria-label="${tHtml("对话模式切换")}">
           <button class="wx-mode-opt" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(activeAcc.uuid)}" data-lightweight-enabled="0" title="${tHtml("切换到轻量原生协议对话")}" type="button">${tHtml("⚡ 协议")}</button>
@@ -4757,13 +4768,21 @@ function renderDesktopStageArea(
                 ? `<button class="wx-hdr-btn icon-only danger" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-remove-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("移除该账号")}">${ICON_TRASH}</button>`
                 : ""
             }
-            <button class="wx-hdr-btn icon-only" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-reload-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("刷新网页")}">${ICON_REFRESH}</button>
+            ${chromeOnlyStage ? "" : `<button class="wx-hdr-btn icon-only" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-reload-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("刷新网页")}">${ICON_REFRESH}</button>`}
             <button id="desktop-drawer-toggle-btn" class="wx-hdr-btn icon-only ${drawerOpen ? "active" : ""}" type="button" title="${drawerOpen ? t("收起详情面板") : t("展开详情面板")}">${ICON_MORE_DOTS}</button>
             ${winControls}
           </div>
         </header>
         <div class="wx-stage-split">
-          <div class="wx-webview-mount-hole"></div>
+          <div class="wx-webview-mount-hole">${chromeOnlyStage || (state.platform === "windows" && activeAcc.providerId === "muse" && activeAcc.chromeDocked !== false) ? `
+            <main class="right-placeholder">
+              <div class="stage-card">
+                <div class="stage-logo-tile">${renderProviderLogo(prov)}</div>
+                <div class="placeholder-title">${escapeHtml(localizeAccountAlias(activeAcc.alias))}</div>
+                <div class="placeholder-desc">${chromeOnlyStage ? tHtml("单次登录模式：该账号只在右侧 Chrome 面板里登录一次，之后左侧切换账号即可，Chrome 会保持登录。左侧不显示用量百分比。") : tHtml("该账号的 Chrome 面板暂时未显示（例如切换到其它应用后）。点击下方按钮即可带回。")}</div>
+                <button class="btn primary" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-open-chrome-uuid="${escapeHtml(activeAcc.uuid)}" type="button">${tHtml("显示该账号的 Chrome 面板")}</button>
+              </div>
+            </main>` : ""}</div>
           ${drawerOpen ? renderDesktopDetailDrawer(state, provider, false) : ""}
         </div>
       </main>
@@ -7373,9 +7392,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const title = creating
       ? t("新增 {0} 账号", escapeHtml(localizeProviderShortName(targetProvider)))
       : t("账号设置");
-    const aliasPlaceholder = creating
-      ? t("备注名称（留空则自动获取登录邮箱）")
-      : t("备注名称（留空保留原备注）");
+    const chromeOnlyAdd =
+      creating && targetProviderId === "muse" && platform === "windows" && modal.chromeOnly !== false;
+    const aliasPlaceholder = chromeOnlyAdd
+      ? t("账号标签 / 邮箱（左侧列表显示用）")
+      : creating
+        ? t("备注名称（留空则自动获取登录邮箱）")
+        : t("备注名称（留空保留原备注）");
     const testRes = modal.proxyTestResult;
     const proxyRotating = Boolean(modal.proxyRotating);
     const renameAcc = modal.kind === "rename" ? modal.account : null;
@@ -7492,7 +7515,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             ).join("")}
           </div>
           <div class="modal-hint">${platform === "windows" ? t("通过 WebView2 原生接口按账号独立生效，留空则使用系统时区。") : t("文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。")}</div>
-          ${!creating && (currentAcc?.providerId === "hark" || currentAcc?.providerId === "muse" || (currentAcc?.providerId === "dot" && !isMobilePlatform(platform))) ? `
+          ${!creating && !isChromeOnlyAccount(currentAcc ?? undefined) && (currentAcc?.providerId === "hark" || currentAcc?.providerId === "muse" || (currentAcc?.providerId === "dot" && !isMobilePlatform(platform))) ? `
             <label class="modal-check-row">
               <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
               <span>${tHtml("原生轻量单聊模式（直接用协议卡片对话并释放右侧 WebView 内存；遇到授权确认或复杂网页操作时可随时切回网页端）")}</span>
@@ -7513,9 +7536,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           ` : ""}
           ${creating && targetProviderId === "muse" && platform === "windows" ? `
-            <div class="modal-hint">${tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。")}</div>
+            <label class="modal-check-row">
+              <input id="modal-chrome-only-toggle" class="setting-checkbox" type="checkbox" ${modal.chromeOnly !== false ? "checked" : ""} ${saving ? "disabled" : ""} />
+              <span>${tHtml("单次登录模式（推荐）：不在内置网页登录，只在右侧 Chrome 面板登录一次")}</span>
+            </label>
+            <div class="modal-hint">${chromeOnlyAdd ? tHtml("创建后右侧将打开该账号专属的 Chrome 面板：点击 Add to Chrome 并登录一次即可，之后左侧切换账号、右侧 Chrome 保持登录，不再重复登录。左侧只是标签列表，不显示用量百分比。") : tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。")}</div>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
+          ${chromeOnlyAdd || isChromeOnlyAccount(currentAcc ?? undefined) ? "" : `
           <div class="cookie-import-section">
             <label class="modal-desc" for="modal-cookie-import-input">${creating ? t("导入 Cookie（可选，支持从 Chrome 等浏览器登录后粘贴）") : t("导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）")}</label>
             <textarea id="modal-cookie-import-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="${tHtml("粘贴 Cookie 请求头（a=1; b=2）、Netscape cookies.txt 或浏览器导出的 JSON 数组...")}" ${saving ? "disabled" : ""}>${escapeHtml(modal.cookieDraft ?? "")}</textarea>
@@ -7528,9 +7556,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
             `}
           </div>
+          `}
           ${modal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>` : ""}
           <div class="modal-footer">
-            ${!creating && currentAcc ? `<div class="modal-footer-left"><button id="modal-clear-data-btn" class="btn danger-outline" type="button" ${saving ? "disabled" : ""}>${modal.confirmClear ? t("确认清空？") : t("清空登录缓存")}</button><button class="btn danger-outline" data-provider-id="${escapeHtml(currentAcc.providerId)}" data-remove-uuid="${escapeHtml(currentAcc.uuid)}" type="button" ${saving ? "disabled" : ""}>${tHtml("移除账号")}</button></div>` : ""}
+            ${!creating && currentAcc ? `<div class="modal-footer-left">${isChromeOnlyAccount(currentAcc) ? "" : `<button id="modal-clear-data-btn" class="btn danger-outline" type="button" ${saving ? "disabled" : ""}>${modal.confirmClear ? t("确认清空？") : t("清空登录缓存")}</button>`}<button class="btn danger-outline" data-provider-id="${escapeHtml(currentAcc.providerId)}" data-remove-uuid="${escapeHtml(currentAcc.uuid)}" type="button" ${saving ? "disabled" : ""}>${tHtml("移除账号")}</button></div>` : ""}
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? (creating ? t("创建中...") : t("保存中...")) : (creating ? t("创建并打开") : t("保存"))}</button>
           </div>
@@ -9403,8 +9432,11 @@ function renderAccountRowHtml(
           ? `<span class="quota-warning-badge ${alertStatus}">${alertLabel}</span>`
           : "";
 
+  const chromeOnly = isChromeOnlyAccount(acc);
   let compactSubHtml = "";
-  if (switching && !hasDetail && !hasPageError) {
+  if (chromeOnly && !switching) {
+    compactSubHtml = `<div class="account-sub"><span class="quota-label-text">${tHtml("单次登录 · 右侧 Chrome 面板（不显示用量）")}</span></div>`;
+  } else if (switching && !hasDetail && !hasPageError) {
     compactSubHtml = `<div class="account-sub loading-text"><span class="quota-label-text">${tHtml("正在加载…")}</span></div>`;
   } else if (isLoggedOut) {
     const loginHint = active
@@ -9482,6 +9514,7 @@ function renderAccountRowHtml(
             <span class="account-alias" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             ${proxyBadgeHtml}
             ${(acc.providerId === "hark" || acc.providerId === "muse" || acc.providerId === "dot") && acc.lightweightChat ? `<span class="proxy-badge lightweight-pill" title="${tHtml("已开启原生轻量单聊")}">${tHtml("轻量")}</span>` : ""}
+            ${chromeOnly ? `<span class="proxy-badge lightweight-pill" title="${tHtml("单次登录模式：只在右侧 Chrome 面板登录一次")}">${tHtml("Chrome")}</span>` : ""}
             ${shortcutHint}
             ${timezoneBadgeHtml}
             ${alertBadgeHtml}
@@ -9497,13 +9530,13 @@ function renderAccountRowHtml(
               <button class="reorder-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-move-uuid="${escapeHtml(acc.uuid)}" data-move-dir="down" title="${tHtml("下移")}" aria-label="${tHtml("下移")}" type="button" ${idx === totalCount - 1 ? "disabled" : ""}>▼</button>
             </div>
           ` : ""}
-          ${!isMobile ? `
+          ${!isMobile && !chromeOnly ? `
             <button class="action-icon-btn ${switching ? "spinning" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("强制刷新页面")}" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
           ` : ""}
-          ${(acc.providerId === "hark" || acc.providerId === "muse") && (acc.authState === "authenticated" || acc.lightweightChat) ? `
+          ${!chromeOnly && (acc.providerId === "hark" || acc.providerId === "muse") && (acc.authState === "authenticated" || acc.lightweightChat) ? `
             <button class="action-icon-btn lightweight-toggle-btn ${acc.lightweightChat ? "active" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(acc.uuid)}" data-lightweight-enabled="${acc.lightweightChat ? "1" : "0"}" title="${acc.lightweightChat ? t("当前为原生轻量单聊，点击切回网页端") : t("开启原生轻量单聊（省内存防遮挡）")}" aria-label="${tHtml("切换原生轻量单聊")}" type="button">${ICON_BOLT}</button>
           ` : ""}
-          ${supportsCookieCopy ? `
+          ${supportsCookieCopy && !chromeOnly ? `
             <button class="action-icon-btn copy-cookie-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="${tHtml("复制 Cookie")}" aria-label="${tHtml("复制 Cookie")}" type="button">
               <span class="copy-cookie-icon" aria-hidden="true"></span>
             </button>
@@ -10310,6 +10343,12 @@ function renderDesktopControlFloatingBar(): string {
       <button id="desktop-control-stop-btn" class="desktop-control-stop-btn" type="button">${tHtml("停止控制 (Cmd/Ctrl+Shift+Esc)")}</button>
     </div>
   `;
+}
+
+function isChromeOnlyAccount(acc: AccountRecord | undefined): boolean {
+  return Boolean(
+    acc && acc.providerId === "muse" && acc.chromeOnly && snapshot?.platform === "windows"
+  );
 }
 
 function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
@@ -13770,6 +13809,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       proxyPoolNodeIdDraft: "",
       timezoneDraft: "",
       cookieDraft: "",
+      chromeOnly: true,
     });
   };
 
@@ -17884,7 +17924,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const openAddModal = async () => {
-    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", proxyViaRelayDraft: false, proxyPoolIdDraft: "", proxyPoolNodeIdDraft: "", timezoneDraft: "", cookieDraft: "" });
+    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", proxyViaRelayDraft: false, proxyPoolIdDraft: "", proxyPoolNodeIdDraft: "", timezoneDraft: "", cookieDraft: "", chromeOnly: true });
   };
   document.querySelector("#add-account-btn")?.addEventListener("click", openAddModal);
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);
@@ -20883,6 +20923,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
 
   document
+    .querySelector<HTMLInputElement>("#modal-chrome-only-toggle")
+    ?.addEventListener("change", (ev) => {
+      if (modal.kind !== "add") return;
+      modal.chromeOnly = (ev.target as HTMLInputElement).checked;
+      render();
+    });
+
+  document
     .querySelector<HTMLInputElement>("#modal-chrome-docked-toggle")
     ?.addEventListener("change", (ev) => {
       if (modal.kind !== "rename") return;
@@ -21033,13 +21081,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       try {
         const rawCookies = (currentModal.cookieDraft ?? "").trim();
         const proxyViaRelay = supportsProxy && !proxyPoolId ? Boolean(currentModal.proxyViaRelayDraft) : undefined;
+        const chromeOnlyAdd =
+          currentModal.kind === "add" &&
+          currentModal.providerId === "muse" &&
+          state.platform === "windows" &&
+          currentModal.chromeOnly !== false;
         saved = currentModal.kind === "add"
           ? await callCommand("add_account", {
             providerId: currentModal.providerId,
             alias,
             proxyUrl: proxyUrl ?? "",
             timezone,
-            rawCookies: rawCookies || undefined,
+            rawCookies: chromeOnlyAdd ? undefined : rawCookies || undefined,
+            chromeOnly: chromeOnlyAdd,
             proxyPoolId: proxyPoolId || undefined,
             proxyPoolNodeId: proxyPoolNodeId || undefined,
             proxyViaRelay,

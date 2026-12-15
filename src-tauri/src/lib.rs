@@ -90,6 +90,7 @@ async fn add_account(
   proxy_pool_id: Option<String>,
   proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
+  chrome_only: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
     .add_account(
@@ -102,6 +103,7 @@ async fn add_account(
       proxy_pool_id.as_deref(),
       proxy_pool_node_id.as_deref(),
       proxy_via_relay,
+      chrome_only.unwrap_or(false),
     )
     .await
 }

@@ -769,6 +769,11 @@ pub struct AccountRecord {
   /// window over the app's right pane instead of a separate window.
   #[serde(default = "default_true")]
   pub chrome_docked: bool,
+  /// Windows Muse accounts created in single-login mode: no built-in
+  /// WebView session at all; the user signs in once inside the account's
+  /// own docked Chrome/Edge profile and the left pane is only a label.
+  #[serde(default)]
+  pub chrome_only: bool,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub cue_agents: Vec<CueAgentProfile>,
   #[serde(default, skip_serializing_if = "Option::is_none")]

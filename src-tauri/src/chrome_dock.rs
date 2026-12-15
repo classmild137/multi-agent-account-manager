@@ -39,6 +39,202 @@ pub fn is_window(_hwnd: isize) -> bool {
   false
 }
 
+/// Which window family currently owns the foreground, from the dock's
+/// point of view. `Other` covers the Start menu, taskbar, and any other
+/// app; `None` is the transient no-foreground state during switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockForeground {
+  App,
+  DockedChrome,
+  ChromePopup,
+  Other,
+  None,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DockTickInput {
+  /// Active account wants its Chrome docked right now (not modal/group).
+  pub desired: bool,
+  pub main_visible: bool,
+  pub foreground: DockForeground,
+  /// Tracked HWND still exists (IsWindow). A hidden window exists.
+  pub window_exists: bool,
+  pub window_visible: bool,
+  /// User closed the docked window (HWND gone while it was visible).
+  pub user_closed: bool,
+  pub launching: bool,
+  pub rect_matches: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockAction {
+  /// Desired window should be on screen at the dock rect. `raise`
+  /// forces it above the app window: after another app (or the Start
+  /// menu) took the foreground, a merely re-shown owned window can
+  /// stay behind the app in z-order, leaving a blank pane.
+  Show { raise: bool },
+  Hide,
+  Launch,
+  /// Do nothing this tick (user-closed, launching, or already correct).
+  Wait,
+}
+
+pub fn dock_tick_action(input: DockTickInput) -> DockAction {
+  if !input.desired {
+    return if input.window_exists && input.window_visible {
+      DockAction::Hide
+    } else {
+      DockAction::Wait
+    };
+  }
+  let foreground_ok = input.main_visible
+    && matches!(
+      input.foreground,
+      DockForeground::App | DockForeground::DockedChrome | DockForeground::ChromePopup
+    );
+  if !foreground_ok {
+    // Intentionally hidden while another app / Start menu / minimized.
+    // The HWND still exists, so this must never count as user-closed:
+    // when the app regains foreground the Show branch below re-shows it.
+    return if input.window_exists && input.window_visible {
+      DockAction::Hide
+    } else {
+      DockAction::Wait
+    };
+  }
+  if !input.window_exists {
+    if input.user_closed || input.launching {
+      return DockAction::Wait;
+    }
+    return DockAction::Launch;
+  }
+  if input.window_visible && input.rect_matches && input.foreground != DockForeground::App {
+    return DockAction::Wait;
+  }
+  // Hidden, misplaced, or the app just came back to the foreground:
+  // (re)show at the dock rect and raise above the app window.
+  DockAction::Show { raise: true }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn base() -> DockTickInput {
+    DockTickInput {
+      desired: true,
+      main_visible: true,
+      foreground: DockForeground::App,
+      window_exists: true,
+      window_visible: true,
+      user_closed: false,
+      launching: false,
+      rect_matches: true,
+    }
+  }
+
+  #[test]
+  fn other_app_then_back_reshows_hidden_window() {
+    // Switch to another app: hide, but the window still exists.
+    let away = DockTickInput {
+      foreground: DockForeground::Other,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(away), DockAction::Hide);
+    // Back to the app: hidden-but-existing window re-shows raised,
+    // never treated as user-closed.
+    let back = DockTickInput {
+      foreground: DockForeground::App,
+      window_visible: false,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(back), DockAction::Show { raise: true });
+  }
+
+  #[test]
+  fn start_menu_open_and_close_reshows() {
+    let start_open = DockTickInput {
+      foreground: DockForeground::Other,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(start_open), DockAction::Hide);
+    let start_closed = DockTickInput {
+      foreground: DockForeground::App,
+      window_visible: false,
+      ..base()
+    };
+    assert_eq!(
+      dock_tick_action(start_closed),
+      DockAction::Show { raise: true }
+    );
+    // Transient no-foreground while the menu closes: stay hidden.
+    let transient = DockTickInput {
+      foreground: DockForeground::None,
+      window_visible: false,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(transient), DockAction::Wait);
+  }
+
+  #[test]
+  fn minimize_then_restore_reshows() {
+    let minimized = DockTickInput {
+      main_visible: false,
+      foreground: DockForeground::Other,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(minimized), DockAction::Hide);
+    let restored = DockTickInput {
+      foreground: DockForeground::App,
+      window_visible: false,
+      ..base()
+    };
+    assert_eq!(
+      dock_tick_action(restored),
+      DockAction::Show { raise: true }
+    );
+  }
+
+  #[test]
+  fn user_closed_window_is_not_relaunched() {
+    let closed = DockTickInput {
+      window_exists: false,
+      window_visible: false,
+      user_closed: true,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(closed), DockAction::Wait);
+    // Vanished while intentionally hidden (not user-closed): relaunch.
+    let crashed_hidden = DockTickInput {
+      window_exists: false,
+      window_visible: false,
+      user_closed: false,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(crashed_hidden), DockAction::Launch);
+  }
+
+  #[test]
+  fn visible_at_rect_waits_unless_app_foreground() {
+    let chrome_front = DockTickInput {
+      foreground: DockForeground::DockedChrome,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(chrome_front), DockAction::Wait);
+    // App foreground + visible at rect can still be behind the app in
+    // z-order after a switch back, so raise it.
+    assert_eq!(
+      dock_tick_action(base()),
+      DockAction::Show { raise: true }
+    );
+    let modal = DockTickInput {
+      desired: false,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(modal), DockAction::Hide);
+  }
+}
+
 #[cfg(windows)]
 mod imp {
   use super::DockWindow;
@@ -103,6 +299,7 @@ mod imp {
     fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
     fn BringWindowToTop(hwnd: Hwnd) -> Bool;
     fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+    fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
     fn OpenProcess(access: u32, inherit: Bool, pid: u32) -> *mut c_void;
     fn QueryFullProcessImageNameW(
       process: *mut c_void,
@@ -127,6 +324,15 @@ mod imp {
 
   pub fn foreground_hwnd() -> Hwnd {
     unsafe { GetForegroundWindow() }
+  }
+
+  /// Root ancestor (GA_ROOT): foreground child windows of the app
+  /// (WebView2 hosts) still count as the app being in front.
+  pub fn root_window(hwnd: Hwnd) -> Hwnd {
+    if hwnd == 0 {
+      return 0;
+    }
+    unsafe { GetAncestor(hwnd, 2) }
   }
 
   /// Owner window (GW_OWNER), for dialogs/popups owned by docked Chrome.
@@ -316,14 +522,32 @@ mod imp {
     ))
   }
 
-  pub fn move_window(hwnd: Hwnd, x: i32, y: i32, width: i32, height: i32, show: bool) {
+  pub fn move_window(
+    hwnd: Hwnd,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    show: bool,
+    raise: bool,
+  ) {
     if !is_window(hwnd) || width <= 1 || height <= 1 {
       return;
     }
-    if window_rect(hwnd) == Some((x, y, width, height)) && (!show || is_visible(hwnd)) {
+    if !raise && window_rect(hwnd) == Some((x, y, width, height)) && (!show || is_visible(hwnd))
+    {
       return;
     }
-    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if show && !is_visible(hwnd) {
+      unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+    }
+    // HWND_TOP (0) without SWP_NOZORDER raises the owned Chrome window
+    // above the app; with NOZORDER a re-shown window can stay behind
+    // the app after Alt-Tab / Start menu, leaving a blank pane.
+    let mut flags = SWP_NOACTIVATE;
+    if !raise {
+      flags |= SWP_NOZORDER;
+    }
     if show {
       flags |= SWP_SHOWWINDOW;
     }

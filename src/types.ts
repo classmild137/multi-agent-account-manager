@@ -394,6 +394,7 @@ export interface AccountRecord {
   cookieSessionOnly: boolean;
   lightweightChat?: boolean;
   chromeDocked?: boolean;
+  chromeOnly?: boolean;
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
 }

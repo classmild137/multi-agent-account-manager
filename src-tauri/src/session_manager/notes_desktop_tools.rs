@@ -2307,6 +2307,14 @@ impl SessionManager {
           drop(locked);
           return self.refresh_cue_account_status(app, &uuid).await;
         }
+        if Self::is_chrome_only_account(&acc) {
+          // No WebView to reload; bring its Chrome profile back instead.
+          drop(locked);
+          let _ = self
+            .open_account_chrome_profile(app, provider_id.as_str(), &uuid, false)
+            .await;
+          return Ok(self.get_snapshot().await);
+        }
         if Self::uses_native_direct_stage(&acc) {
           drop(locked);
           return self.refresh_lightweight_account_status(app, key, true).await;
@@ -2393,6 +2401,16 @@ impl SessionManager {
       self.cancel_dot_watchers_for_account(&uuid);
     }
     self.invalidate_windows_protocol_cookie_cache(&key);
+    {
+      let locked = self.inner.lock().await;
+      if locked.store.accounts.iter().any(|account| {
+        account.provider_id == key.provider_id
+          && account.uuid == key.uuid
+          && Self::is_chrome_only_account(account)
+      }) {
+        return Err("该账号为单次登录模式：没有内置网页会话，登录只保存在右侧 Chrome 面板里；如需重新登录，请移除该账号后重新添加".to_string());
+      }
+    }
 
     let (was_active, closed_desktop_view, dot_profile_dir) = {
       let mut locked = self.inner.lock().await;

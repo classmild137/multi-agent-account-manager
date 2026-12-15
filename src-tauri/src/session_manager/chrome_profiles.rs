@@ -160,12 +160,23 @@ impl SessionManager {
     if !cfg!(windows) || !key.provider_id.is_muse() {
       return None;
     }
+    let chrome_only = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        .is_some_and(Self::is_chrome_only_account)
+    };
     match self
       .open_account_chrome_profile(app, key.provider_id.as_str(), &key.uuid, true)
       .await
     {
       Ok(status) => {
-        let mut notice = if status.docked {
+        let mut notice = if chrome_only {
+          "账号已创建（单次登录模式）：请在右侧 Chrome 面板里点击 Add to Chrome 并登录一次，之后左侧切换账号即可，右侧 Chrome 会保持登录；左侧不显示用量百分比。".to_string()
+        } else if status.docked {
           "已为该 Muse 账号创建专属 Chrome 配置文件并停靠到应用右侧，扩展安装页已打开；请点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。".to_string()
         } else {
           "已为该 Muse 账号创建专属 Chrome 配置文件，并打开 Muse from Meta 扩展安装页；请在该 Chrome 窗口点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。".to_string()
@@ -353,6 +364,7 @@ impl SessionManager {
               rect.width,
               rect.height,
               true,
+              true,
             );
             if foreground {
               crate::chrome_dock::show_window_foreground(window.hwnd);
@@ -426,7 +438,7 @@ impl SessionManager {
         crate::chrome_dock::apply_docked_style(&mut window, main_hwnd);
         if should_show {
           if let Some(rect) = rect {
-            crate::chrome_dock::move_window(hwnd, rect.x, rect.y, rect.width, rect.height, true);
+            crate::chrome_dock::move_window(hwnd, rect.x, rect.y, rect.width, rect.height, true, true);
           } else {
             crate::chrome_dock::show_window_noactivate(hwnd);
           }
@@ -548,77 +560,125 @@ impl SessionManager {
     };
     let uuid = account.uuid.clone();
 
-    // Foreground gate: keep docked Chrome only while the app, the
-    // docked Chrome, one of its owned dialogs, or another Chrome window
-    // (extension popup) is in front.
-    let foreground = crate::chrome_dock::foreground_hwnd();
+    // Classify the foreground window, then let the pure state logic
+    // decide. Hiding while another app / the Start menu is in front
+    // keeps the HWND alive, so regaining foreground re-shows (raised
+    // above the app) within one tick; only a vanished HWND counts as
+    // user-closed and blocks relaunch.
+    let foreground_hwnd = crate::chrome_dock::foreground_hwnd();
     let docked_hwnd = match self.chrome_dock.lock() {
       Ok(state) => state.windows.get(&uuid).map(|w| w.hwnd),
       Err(_) => return,
     };
-    let foreground_ok = main_visible
-      && (Some(foreground) == main_hwnd
-        || Some(foreground) == docked_hwnd
-        || crate::chrome_dock::window_owner(foreground) == docked_hwnd.unwrap_or(0)
-          && docked_hwnd.is_some()
-        || crate::chrome_dock::chrome_windows().contains_key(&foreground));
-    if !foreground_ok {
-      if let Ok(mut state) = self.chrome_dock.lock() {
-        if let Some(window) = state.windows.get(&uuid) {
-          if window.docked_style {
-            crate::chrome_dock::hide_window(window.hwnd);
+    let foreground = if foreground_hwnd == 0 {
+      crate::chrome_dock::DockForeground::None
+    } else if Some(foreground_hwnd) == docked_hwnd {
+      crate::chrome_dock::DockForeground::DockedChrome
+    } else if Some(foreground_hwnd) == main_hwnd
+      || (main_hwnd.is_some()
+        && crate::chrome_dock::root_window(foreground_hwnd) == main_hwnd.unwrap_or(0))
+      || (main_hwnd.is_some()
+        && crate::chrome_dock::window_owner(foreground_hwnd) == main_hwnd.unwrap_or(0))
+    {
+      crate::chrome_dock::DockForeground::App
+    } else if docked_hwnd.is_some()
+      && crate::chrome_dock::window_owner(foreground_hwnd) == docked_hwnd.unwrap_or(0)
+    {
+      crate::chrome_dock::DockForeground::ChromePopup
+    } else if crate::chrome_dock::chrome_windows().contains_key(&foreground_hwnd) {
+      // Another Chrome window (extension popup / separate profile).
+      crate::chrome_dock::DockForeground::ChromePopup
+    } else {
+      crate::chrome_dock::DockForeground::Other
+    };
+
+    let rect = self.dock_rect_for_app(app).await;
+    let (window_exists, window_visible, rect_matches, user_closed, launching) =
+      match self.chrome_dock.lock() {
+        Ok(state) => {
+          let window = state.windows.get(&uuid);
+          let exists = window.is_some_and(|w| crate::chrome_dock::is_window(w.hwnd));
+          let visible = window.is_some_and(|w| crate::chrome_dock::is_visible(w.hwnd));
+          let matches = match (window, rect) {
+            (Some(w), Some(rect)) => {
+              crate::chrome_dock::window_rect(w.hwnd)
+                == Some((rect.x, rect.y, rect.width, rect.height))
+            }
+            _ => false,
+          };
+          (
+            exists,
+            visible,
+            matches,
+            state.closed_uuid.as_deref() == Some(uuid.as_str()),
+            state.launching_uuid.is_some(),
+          )
+        }
+        Err(_) => return,
+      };
+
+    let action = crate::chrome_dock::dock_tick_action(crate::chrome_dock::DockTickInput {
+      desired: true,
+      main_visible,
+      foreground,
+      window_exists,
+      window_visible,
+      user_closed,
+      launching,
+      rect_matches,
+    });
+
+    match action {
+      crate::chrome_dock::DockAction::Wait => {}
+      crate::chrome_dock::DockAction::Hide => {
+        if let Ok(mut state) = self.chrome_dock.lock() {
+          if let Some(window) = state.windows.get(&uuid) {
+            if window.docked_style {
+              crate::chrome_dock::hide_window(window.hwnd);
+            }
+          }
+          if state.visible_uuid.as_deref() == Some(uuid.as_str()) {
+            state.visible_uuid = None;
           }
         }
-        if state.visible_uuid.as_deref() == Some(uuid.as_str()) {
-          state.visible_uuid = None;
+      }
+      crate::chrome_dock::DockAction::Launch => {
+        if let Err(err) = self
+          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false)
+          .await
+        {
+          if let Ok(mut state) = self.chrome_dock.lock() {
+            state.closed_uuid = Some(uuid.clone());
+          }
+          let snap = {
+            let mut locked = self.inner.lock().await;
+            locked.notice = Some(format!(
+              "专属 Chrome 停靠失败：{err}。可在账号设置中改为独立窗口。"
+            ));
+            Self::snapshot_from_locked(&locked)
+          };
+          self.emit_snapshot(app, &snap);
         }
       }
-      return;
-    }
-
-    let (has_window, user_closed, launching) = match self.chrome_dock.lock() {
-      Ok(state) => (
-        state
-          .windows
-          .get(&uuid)
-          .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd)),
-        state.closed_uuid.as_deref() == Some(uuid.as_str()),
-        state.launching_uuid.is_some(),
-      ),
-      Err(_) => return,
-    };
-    if !has_window {
-      if user_closed || launching {
-        return;
-      }
-      if let Err(err) = self
-        .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false)
-        .await
-      {
-        if let Ok(mut state) = self.chrome_dock.lock() {
-          state.closed_uuid = Some(uuid.clone());
-        }
-        let snap = {
-          let mut locked = self.inner.lock().await;
-          locked.notice = Some(format!(
-            "专属 Chrome 停靠失败：{err}。可在账号设置中改为独立窗口。"
-          ));
-          Self::snapshot_from_locked(&locked)
+      crate::chrome_dock::DockAction::Show { raise } => {
+        let (Some(main_hwnd), Some(rect)) = (main_hwnd, rect) else {
+          return;
         };
-        self.emit_snapshot(app, &snap);
-      }
-      return;
-    }
-
-    // Follow main window move/resize and re-show after minimize/modal.
-    let (Some(main_hwnd), Some(rect)) = (main_hwnd, self.dock_rect_for_app(app).await) else {
-      return;
-    };
-    if let Ok(mut state) = self.chrome_dock.lock() {
-      if let Some(window) = state.windows.get_mut(&uuid) {
-        crate::chrome_dock::apply_docked_style(window, main_hwnd);
-        crate::chrome_dock::move_window(window.hwnd, rect.x, rect.y, rect.width, rect.height, true);
-        state.visible_uuid = Some(uuid.clone());
+        if let Ok(mut state) = self.chrome_dock.lock() {
+          if let Some(window) = state.windows.get_mut(&uuid) {
+            crate::chrome_dock::apply_docked_style(window, main_hwnd);
+            crate::chrome_dock::move_window(
+              window.hwnd,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              true,
+              raise,
+            );
+            state.visible_uuid = Some(uuid.clone());
+          }
+        }
       }
     }
   }

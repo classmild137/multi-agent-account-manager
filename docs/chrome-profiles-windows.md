@@ -5,7 +5,13 @@ Google Chrome asli yang terpisah, bukan hanya WebView bawaan aplikasi.
 
 ## Cara kerja
 
-1. Tambah akun Muse baru di Diehao (login manual atau impor cookie).
+1. Tambah akun Muse baru di Diehao. Di Windows, mode **login sekali**
+   (single-login) menyala secara default: isi label/email akun, tanpa
+   login di web bawaan aplikasi dan tanpa impor cookie. Panel kiri
+   hanya daftar label untuk pindah akun (persen usage tidak ditampilkan
+   untuk akun mode ini), dan satu-satunya login dilakukan sekali di
+   panel Chrome kanan. Matikan toggle itu bila ingin alur lama
+   (login manual/impor cookie di WebView plus profil Chrome).
 2. Aplikasi otomatis membuat folder profil khusus akun itu di
    `%APPDATA%\…\chrome-profiles\<uuid-akun>\` (di dalam folder data aplikasi),
    lalu membuka Google Chrome asli dengan profil tersebut.
@@ -42,7 +48,13 @@ profil itu agar file tidak terkunci Windows).
   profil dan pembukaan halaman instalasinya yang otomatis.
 - Login di Diehao (WebView/protokol) dan login di profil Chrome adalah dua
   sesi terpisah. Itu konsekuensi isolasi profil: cookie Chrome terenkripsi
-  dan tidak disalin keluar.
+  dan tidak disalin keluar. Akun lama yang sudah login via WebView tetap
+  perlu login sekali di profil Chrome-nya; akun baru mode login sekali
+  tidak punya sesi WebView sama sekali.
+- Pindah ke aplikasi lain / menu Start menyembunyikan Chrome docked;
+  kembali ke Diehao menampilkannya lagi otomatis di panel kanan. Bila
+  panel kanan kosong, ada tombol **Tampilkan panel Chrome akun ini**
+  (juga klik akun terpilih atau ikon Chrome) untuk membawanya kembali.
 - Tugas browser Muse berjalan di Chrome profil akun tersebut bila perintah
   dikirim dari sesi Muse akun itu (side panel ekstensi atau muse.ai di
   profil Chrome tersebut).

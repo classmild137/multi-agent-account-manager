@@ -15,6 +15,13 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 pub const MUSE_EXTENSION_URL: &str = "https://muse.ai/chrome-extension";
+
+/// Single-login (chrome-only) accounts only exist where the docked real
+/// browser exists: Windows Muse accounts flagged at creation time.
+/// Everywhere else the flag is inert and the normal WebView flow applies.
+pub fn chrome_only_effective(is_windows: bool, is_muse: bool, chrome_only: bool) -> bool {
+  is_windows && is_muse && chrome_only
+}
 pub const MUSE_HOME_URL: &str = "https://muse.ai/";
 const MARKER_FILE: &str = "diehao-account.json";
 
@@ -441,6 +448,14 @@ pub fn launch(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn chrome_only_only_effective_on_windows_muse() {
+    assert!(chrome_only_effective(true, true, true));
+    assert!(!chrome_only_effective(false, true, true));
+    assert!(!chrome_only_effective(true, false, true));
+    assert!(!chrome_only_effective(true, true, false));
+  }
 
   #[test]
   fn rejects_path_traversal_uuid() {
