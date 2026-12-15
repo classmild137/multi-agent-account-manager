@@ -89,20 +89,18 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
       DockAction::Wait
     };
   }
-  let foreground_ok = input.main_visible
-    && matches!(
-      input.foreground,
-      DockForeground::App | DockForeground::DockedChrome | DockForeground::ChromePopup
-    );
-  if !foreground_ok {
-    // Intentionally hidden while another app / Start menu / minimized.
-    // The HWND still exists, so this must never count as user-closed:
-    // when the app regains foreground the Show branch below re-shows it.
-    return if input.window_exists && input.window_visible {
-      DockAction::Hide
-    } else {
-      DockAction::Wait
-    };
+  // Permanent-open model: the active account's docked Chrome is never
+  // hidden for foreground changes. Windows key / Start menu / Alt-Tab
+  // to another app leaves it open; the other app covers Diehao and its
+  // owned Chrome through normal z-order (never HWND_TOPMOST), and
+  // returning shows the pane already there. Minimized: the owned
+  // window follows the app automatically. Only modal / group /
+  // non-Muse selection (desired=false above) and account switches
+  // hide it.
+  if !input.main_visible
+    || matches!(input.foreground, DockForeground::Other | DockForeground::None)
+  {
+    return DockAction::Wait;
   }
   if !input.window_exists {
     if input.user_closed || input.launching {
@@ -187,65 +185,46 @@ mod tests {
   }
 
   #[test]
-  fn other_app_then_back_reshows_hidden_window() {
-    // Switch to another app: hide, but the window still exists.
+  fn other_app_never_hides_docked_chrome() {
+    // Permanent-open: switching to another app leaves the pane open;
+    // the other app covers it via normal z-order.
     let away = DockTickInput {
       foreground: DockForeground::Other,
       ..base()
     };
-    assert_eq!(dock_tick_action(away), DockAction::Hide);
-    // Back to the app: hidden-but-existing window re-shows raised,
-    // never treated as user-closed.
-    let back = DockTickInput {
-      foreground: DockForeground::App,
-      window_visible: false,
-      ..base()
-    };
-    assert_eq!(dock_tick_action(back), DockAction::Show { raise: true });
+    assert_eq!(dock_tick_action(away), DockAction::Wait);
+    // Back to the app: pane already there, raised above the app.
+    assert_eq!(dock_tick_action(base()), DockAction::Show { raise: true });
   }
 
   #[test]
-  fn start_menu_open_and_close_reshows() {
+  fn start_menu_never_hides_docked_chrome() {
+    // Windows key / Start menu: pane stays open behind the menu.
     let start_open = DockTickInput {
       foreground: DockForeground::Other,
       ..base()
     };
-    assert_eq!(dock_tick_action(start_open), DockAction::Hide);
-    let start_closed = DockTickInput {
-      foreground: DockForeground::App,
-      window_visible: false,
-      ..base()
-    };
-    assert_eq!(
-      dock_tick_action(start_closed),
-      DockAction::Show { raise: true }
-    );
-    // Transient no-foreground while the menu closes: stay hidden.
+    assert_eq!(dock_tick_action(start_open), DockAction::Wait);
     let transient = DockTickInput {
       foreground: DockForeground::None,
-      window_visible: false,
       ..base()
     };
     assert_eq!(dock_tick_action(transient), DockAction::Wait);
+    // Menu closed, app in front again: already there, raised.
+    assert_eq!(dock_tick_action(base()), DockAction::Show { raise: true });
   }
 
   #[test]
-  fn minimize_then_restore_reshows() {
+  fn minimize_never_hides_docked_chrome() {
+    // Owned window follows the app's minimize automatically; no
+    // explicit hide (that caused blank panes on restore).
     let minimized = DockTickInput {
       main_visible: false,
       foreground: DockForeground::Other,
       ..base()
     };
-    assert_eq!(dock_tick_action(minimized), DockAction::Hide);
-    let restored = DockTickInput {
-      foreground: DockForeground::App,
-      window_visible: false,
-      ..base()
-    };
-    assert_eq!(
-      dock_tick_action(restored),
-      DockAction::Show { raise: true }
-    );
+    assert_eq!(dock_tick_action(minimized), DockAction::Wait);
+    assert_eq!(dock_tick_action(base()), DockAction::Show { raise: true });
   }
 
   #[test]

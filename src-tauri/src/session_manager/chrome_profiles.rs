@@ -670,9 +670,9 @@ impl SessionManager {
           .any(|w| w.hwnd == foreground_hwnd),
         Err(_) => false,
       };
-    if !app_in_front {
-      return;
-    }
+    // Permanent-open: show even if another app is in front right now
+    // (it covers Diehao + owned Chrome via normal z-order); only raise
+    // above the app when the app itself is in front.
     let rect = self.dock_rect_for_app(app).await;
     let mut launch_needed = false;
     if let Ok(mut state) = self.chrome_dock.lock() {
@@ -701,7 +701,7 @@ impl SessionManager {
               rect.width,
               rect.height,
               true,
-              true,
+              app_in_front,
             );
           }
         }

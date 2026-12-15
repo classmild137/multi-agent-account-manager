@@ -110,3 +110,10 @@ muse.ai dari profil tersebut. Usage muncul setelah login pertama di
 profil itu, diperbarui berkala (±5 menit), saat pindah akun, dan untuk
 akun yang di-pre-warm walau belum dipilih. Bila belum login, panel kiri
 menampilkan status usage menunggu login, bukan angka palsu.
+
+Panel Chrome akun aktif bersifat permanent-open: tidak disembunyikan saat
+pencet Windows, buka menu Start, atau Alt-Tab ke aplikasi lain (aplikasi
+lain menutupinya secara normal, panel tidak melayang di atas aplikasi
+lain). Balik ke Diehao, panel sudah ada di tempatnya. Panel hanya
+disembunyikan saat modal aplikasi terbuka, group chat/akun non-Muse
+dipilih, atau saat pindah akun (berganti ke panel akun lain).
