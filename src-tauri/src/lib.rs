@@ -1,5 +1,6 @@
 #[cfg(desktop)]
 mod browser_bridge;
+mod chrome_profiles;
 mod desktop_tools;
 mod extensions;
 mod group_orchestrator;
@@ -26,6 +27,7 @@ mod storage;
 mod sync_bundle;
 mod updater;
 
+use chrome_profiles::ChromeProfileStatus;
 use platform::ProxyTestResult;
 use session_manager::{
   CachedMediaPayload, ImportSyncBundleResponse, ManagerSnapshot, ScanQrResult, SessionManager,
@@ -100,6 +102,31 @@ async fn add_account(
       proxy_pool_node_id.as_deref(),
       proxy_via_relay,
     )
+    .await
+}
+
+#[tauri::command]
+async fn get_chrome_profile_status(
+  mgr: State<'_, Arc<SessionManager>>,
+  provider_id: String,
+  uuid: String,
+) -> Result<ChromeProfileStatus, String> {
+  mgr.chrome_profile_status(&provider_id, &uuid).await
+}
+
+#[tauri::command]
+async fn open_account_chrome_profile(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  setup_extension: Option<bool>,
+) -> Result<ChromeProfileStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开专属 Chrome 配置文件".to_string());
+  }
+  mgr
+    .open_account_chrome_profile(&provider_id, &uuid, setup_extension.unwrap_or(false))
     .await
 }
 
@@ -3116,6 +3143,8 @@ pub fn run() {
       get_manager_state,
       select_provider,
       add_account,
+      get_chrome_profile_status,
+      open_account_chrome_profile,
       rename_account,
       test_account_proxy,
       update_relay_proxy_settings,

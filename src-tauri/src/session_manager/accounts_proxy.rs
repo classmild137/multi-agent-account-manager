@@ -244,17 +244,37 @@ impl SessionManager {
           .await;
       }
 
-      let _ = self.switch_account_internal(app, created_key, false).await?;
+      let _ = self
+        .switch_account_internal(app, created_key.clone(), false)
+        .await?;
+      let chrome_notice = self
+        .auto_setup_chrome_profile_for_new_account(&created_key)
+        .await;
       let snap = {
         let mut locked = self.inner.lock().await;
-        locked.notice = Some("已通过 Cookie 添加一个账号".to_string());
+        locked.notice = Some(match chrome_notice {
+          Some(notice) => format!("已通过 Cookie 添加一个账号。{notice}"),
+          None => "已通过 Cookie 添加一个账号".to_string(),
+        });
         Self::snapshot_from_locked(&locked)
       };
       self.emit_snapshot(app, &snap);
       return Ok(snap);
     }
 
-    self.switch_account_internal(app, created_key, false).await
+    let mut snap = self
+      .switch_account_internal(app, created_key.clone(), false)
+      .await?;
+    if let Some(notice) = self
+      .auto_setup_chrome_profile_for_new_account(&created_key)
+      .await
+    {
+      snap.notice = Some(match snap.notice {
+        Some(existing) => format!("{existing} {notice}"),
+        None => notice,
+      });
+    }
+    Ok(snap)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -2170,6 +2190,8 @@ impl SessionManager {
       locked.store.pending_cleanup.retain(|k| k != &key);
       locked.persist_or_notify(MessageWrites::Unchanged);
     }
+
+    self.delete_chrome_profile_for_account(&key).await;
 
     if removed_via_relay {
       let _ = self.sync_singbox_runtime(app).await;

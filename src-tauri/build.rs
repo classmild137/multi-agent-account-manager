@@ -2,6 +2,8 @@ const APP_COMMANDS: &[&str] = &[
   "get_manager_state",
   "select_provider",
   "add_account",
+  "get_chrome_profile_status",
+  "open_account_chrome_profile",
   "rename_account",
   "test_account_proxy",
   "update_relay_proxy_settings",

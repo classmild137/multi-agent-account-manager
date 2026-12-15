@@ -397,6 +397,17 @@ export interface AccountRecord {
   activeCueAgentUid?: string | null;
 }
 
+export interface ChromeProfileStatus {
+  supported: boolean;
+  chromeFound: boolean;
+  chromePath: string | null;
+  profileDir: string;
+  profileExists: boolean;
+  extensionSetupStarted: boolean;
+  proxyApplied: boolean;
+  warning: string | null;
+}
+
 export interface ConflictItem {
   uuid: string;
   providers: ProviderId[];

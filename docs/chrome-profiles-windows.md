@@ -1,0 +1,55 @@
+# Profil Chrome asli per akun Muse (Windows)
+
+Perubahan ini membuat setiap akun **Muse · Meta** di Diehao memiliki profil
+Google Chrome asli yang terpisah, bukan hanya WebView bawaan aplikasi.
+
+## Cara kerja
+
+1. Tambah akun Muse baru di Diehao (login manual atau impor cookie).
+2. Aplikasi otomatis membuat folder profil khusus akun itu di
+   `%APPDATA%\…\chrome-profiles\<uuid-akun>\` (di dalam folder data aplikasi),
+   lalu membuka Google Chrome asli dengan profil tersebut.
+3. Chrome terbuka di halaman resmi ekstensi **Muse from Meta**
+   (https://muse.ai/chrome-extension) plus tab muse.ai.
+4. Sekali saja per akun: klik **Add to Chrome**, buka ekstensinya, login
+   dengan akun Muse yang sama, selesaikan intro, dan aktifkan
+   **Use this browser** bila diminta.
+5. Setelah itu profil bersifat permanen. Tombol ikon Chrome di baris akun,
+   atau **Account settings → Open dedicated Chrome**, selalu membuka profil
+   yang sama. **Install / repair Muse extension** membuka lagi halaman
+   instalasi ekstensi di profil yang sama bila ekstensi terhapus.
+
+Cookie, login Muse, ekstensi, dan riwayat tiap akun terisolasi penuh antar
+profil, sama seperti membuat profil Chrome manual untuk tiap akun. Menghapus
+akun dari Diehao juga menghapus folder profil Chrome-nya (tutup dulu Chrome
+profil itu agar file tidak terkunci Windows).
+
+## Batasan yang memang dari Chrome
+
+- Chrome tidak mengizinkan aplikasi lain memasang ekstensi Chrome Web Store
+  secara diam-diam ke profil biasa. Karena itu klik **Add to Chrome** dan
+  login Muse di profil baru tetap sekali per akun dari pengguna; pembuatan
+  profil dan pembukaan halaman instalasinya yang otomatis.
+- Login di Diehao (WebView/protokol) dan login di profil Chrome adalah dua
+  sesi terpisah. Itu konsekuensi isolasi profil: cookie Chrome terenkripsi
+  dan tidak disalin keluar.
+- Tugas browser Muse berjalan di Chrome profil akun tersebut bila perintah
+  dikirim dari sesi Muse akun itu (side panel ekstensi atau muse.ai di
+  profil Chrome tersebut).
+
+## Proxy per akun
+
+Proxy akun tanpa kredensial (mis. `socks5://127.0.0.1:1080` dari proxy pool
+lokal) diteruskan ke Chrome lewat `--proxy-server`. Proxy dengan
+username/password sengaja **tidak** diteruskan lewat argumen proses (argumen
+terlihat proses lokal lain dan Chrome tidak mendukung kredensial di
+`--proxy-server`); aplikasi menampilkan peringatan dan Chrome dibuka memakai
+jaringan sistem.
+
+## Menemukan Chrome
+
+Urutan pencarian `chrome.exe`: variabel lingkungan `DIEHAO_CHROME_PATH`
+(override manual), folder instalasi standar di `Program Files`,
+`Program Files (x86)`, dan `LocalAppData`, lalu registry App Paths Windows.
+Bila Chrome belum terpasang, pembuatan akun tetap berhasil dan aplikasi
+menampilkan pemberitahuan untuk mencoba lagi dari pengaturan akun.

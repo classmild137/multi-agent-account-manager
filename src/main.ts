@@ -43,6 +43,7 @@ import type {
   BrowserBridgeStatus,
   BrowserBridgeUpdateResponse,
   CachedMediaPayload,
+  ChromeProfileStatus,
   CommunityQrInfo,
   ComputerUseApprovalMode,
   CueDirectChatRecord,
@@ -1604,6 +1605,7 @@ const ICON_SETTINGS = `<svg width="15" height="15" viewBox="0 0 24 24" fill="non
 const ICON_THEME_DARK = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 const ICON_THEME_LIGHT = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="6.34" y1="17.66" x2="4.93" y2="19.07"/><line x1="19.07" y1="4.93" x2="17.66" y2="6.34"/></svg>`;
 const ICON_THEME_SYSTEM = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+const ICON_CHROME = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M21.5 8.5l-3.5 2M2.5 15.5l3.5-2"/></svg>`;
 const ICON_BOLT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
 const ICON_SORT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M6 12h12"/><path d="M10 18h4"/></svg>`;
 const ICON_GROUP = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7.5" r="3"/><path d="M6.8 20v-1.6A4.6 4.6 0 0 1 11.4 13.8h1.2a4.6 4.6 0 0 1 4.6 4.6V20"/><circle cx="5.2" cy="10" r="2.2"/><path d="M2 19.5v-.9a3.2 3.2 0 0 1 2.7-3.15"/><circle cx="18.8" cy="10" r="2.2"/><path d="M22 19.5v-.9a3.2 3.2 0 0 0-2.7-3.15"/></svg>`;
@@ -6142,6 +6144,36 @@ async function callCommand(
   }
 }
 
+async function openAccountChrome(
+  providerId: string,
+  uuid: string,
+  setupExtension: boolean
+): Promise<boolean> {
+  try {
+    const status = await invoke<ChromeProfileStatus>("open_account_chrome_profile", {
+      providerId,
+      uuid,
+      setupExtension,
+    });
+    if (snapshot) {
+      snapshot = {
+        ...snapshot,
+        notice:
+          status.warning ??
+          t("已打开该 Muse 账号的专属 Chrome 配置文件"),
+      };
+      render();
+    }
+    return true;
+  } catch (err) {
+    if (snapshot) {
+      snapshot = { ...snapshot, notice: String(err) };
+      render();
+    }
+    return false;
+  }
+}
+
 function currentProvider(state: ManagerSnapshot): ProviderInfo {
   return (
     state.providers.find((p) => p.id === state.selectedProviderId) ??
@@ -7453,6 +7485,19 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
               <span>${tHtml("原生轻量单聊模式（直接用协议卡片对话并释放右侧 WebView 内存；遇到授权确认或复杂网页操作时可随时切回网页端）")}</span>
             </label>
+          ` : ""}
+          ${!creating && currentAcc?.providerId === "muse" && platform === "windows" ? `
+            <div class="cookie-import-section">
+              <label class="modal-desc">${tHtml("专属 Chrome 配置文件（真实 Chrome）")}</label>
+              <div class="modal-hint">${tHtml("该 Muse 账号拥有独立的 Google Chrome 配置文件，Cookie、Muse 登录与 Muse from Meta 扩展都与其它账号隔离。首次打开会进入扩展安装页，点击 Add to Chrome 并登录同一 Muse 账号即可；之后每次打开都复用同一配置文件。")}</div>
+              <div class="cookie-import-actions">
+                <button id="modal-open-chrome-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开专属 Chrome")}</button>
+                <button id="modal-setup-chrome-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("安装 / 修复 Muse 扩展")}</button>
+              </div>
+            </div>
+          ` : ""}
+          ${creating && targetProviderId === "muse" && platform === "windows" ? `
+            <div class="modal-hint">${tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并打开 Muse from Meta 扩展安装页；在该 Chrome 窗口点击 Add to Chrome 并登录同一账号，浏览器任务即可走真实 Chrome。")}</div>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
           <div class="cookie-import-section">
@@ -9446,6 +9491,9 @@ function renderAccountRowHtml(
             <button class="action-icon-btn copy-cookie-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="${tHtml("复制 Cookie")}" aria-label="${tHtml("复制 Cookie")}" type="button">
               <span class="copy-cookie-icon" aria-hidden="true"></span>
             </button>
+          ` : ""}
+          ${state.platform === "windows" && acc.providerId === "muse" && !isMobile ? `
+            <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-open-chrome-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("打开该账号的专属 Chrome")}" aria-label="${tHtml("打开该账号的专属 Chrome")}" type="button">${ICON_CHROME}</button>
           ` : ""}
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("从本机移除")}" type="button">${ICON_TRASH}</button>
@@ -18762,6 +18810,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-open-chrome-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.openChromeUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      await openAccountChrome(targetPid, uuid, false);
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-relogin-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -19775,6 +19833,32 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         modal.error = undefined;
         document.querySelector("#modal-error-box")?.remove();
       }
+    }
+  });
+
+  document.querySelector("#modal-open-chrome-btn")?.addEventListener("click", async () => {
+    const currentModal = modal;
+    if (currentModal.kind !== "rename" || currentModal.saving) return;
+    const opened = await openAccountChrome(
+      currentModal.account.providerId,
+      currentModal.account.uuid,
+      false
+    );
+    if (opened && modal === currentModal) {
+      await setModal({ kind: "none" });
+    }
+  });
+
+  document.querySelector("#modal-setup-chrome-btn")?.addEventListener("click", async () => {
+    const currentModal = modal;
+    if (currentModal.kind !== "rename" || currentModal.saving) return;
+    const opened = await openAccountChrome(
+      currentModal.account.providerId,
+      currentModal.account.uuid,
+      true
+    );
+    if (opened && modal === currentModal) {
+      await setModal({ kind: "none" });
     }
   });
 

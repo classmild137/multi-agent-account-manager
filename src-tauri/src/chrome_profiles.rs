@@ -1,0 +1,346 @@
+//! Per-account real Google Chrome profiles (Windows).
+//!
+//! Every Muse account gets its own Chrome user-data directory under
+//! `<app_data_dir>/chrome-profiles/<account-uuid>`, so cookies, the Muse
+//! sign-in and the official "Muse from Meta" extension are isolated per
+//! account exactly like separate Chrome profiles created by hand.
+//!
+//! Chrome does not let a third-party app silently install a Chrome Web
+//! Store extension into a normal profile, so first-time setup opens the
+//! official extension page inside that account's profile and the user
+//! clicks "Add to Chrome" once, then signs in to Muse in that profile.
+//! After that the profile is permanent: reopening the account reuses it.
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+pub const MUSE_EXTENSION_URL: &str = "https://muse.ai/chrome-extension";
+pub const MUSE_HOME_URL: &str = "https://muse.ai/";
+const MARKER_FILE: &str = "diehao-account.json";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeProfileStatus {
+  /// True only where this feature can launch a real Chrome (Windows).
+  pub supported: bool,
+  pub chrome_found: bool,
+  pub chrome_path: Option<String>,
+  pub profile_dir: String,
+  pub profile_exists: bool,
+  /// The extension setup page has been opened in this profile at least once.
+  pub extension_setup_started: bool,
+  /// An account proxy without credentials was passed to Chrome.
+  pub proxy_applied: bool,
+  pub warning: Option<String>,
+}
+
+/// Account UUIDs come from our own store, but never trust them as a path
+/// component without checking: only hex digits and hyphens are allowed.
+pub fn validate_account_uuid(uuid: &str) -> Result<String, String> {
+  let trimmed = uuid.trim();
+  let valid = (8..=64).contains(&trimmed.len())
+    && trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    && trimmed.chars().any(|c| c.is_ascii_hexdigit());
+  if valid {
+    Ok(trimmed.to_string())
+  } else {
+    Err("无效的账号 UUID".to_string())
+  }
+}
+
+pub fn profile_dir(app_data_dir: &Path, uuid: &str) -> Result<PathBuf, String> {
+  let uuid = validate_account_uuid(uuid)?;
+  Ok(app_data_dir.join("chrome-profiles").join(uuid))
+}
+
+fn marker_path(profile_dir: &Path) -> PathBuf {
+  profile_dir.join(MARKER_FILE)
+}
+
+fn read_marker(profile_dir: &Path) -> serde_json::Value {
+  std::fs::read_to_string(marker_path(profile_dir))
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_else(|| serde_json::json!({}))
+}
+
+pub fn extension_setup_started(profile_dir: &Path) -> bool {
+  read_marker(profile_dir)
+    .get("extensionSetupStarted")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false)
+}
+
+/// Create the profile directory (idempotent) and drop a small marker that
+/// records which account it belongs to. Existing profiles are untouched.
+pub fn ensure_profile(
+  app_data_dir: &Path,
+  uuid: &str,
+  alias: &str,
+  created_at_ms: u64,
+) -> Result<PathBuf, String> {
+  let dir = profile_dir(app_data_dir, uuid)?;
+  std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建专属 Chrome 配置文件目录：{e}"))?;
+  let marker = marker_path(&dir);
+  if !marker.exists() {
+    let body = serde_json::json!({
+      "provider": "muse",
+      "accountUuid": validate_account_uuid(uuid)?,
+      "alias": alias,
+      "createdAtMs": created_at_ms,
+      "extensionSetupStarted": false,
+    });
+    let _ = std::fs::write(
+      &marker,
+      serde_json::to_string_pretty(&body).unwrap_or_default(),
+    );
+  }
+  Ok(dir)
+}
+
+fn mark_extension_setup_started(profile_dir: &Path) {
+  let mut marker = read_marker(profile_dir);
+  if let Some(obj) = marker.as_object_mut() {
+    obj.insert(
+      "extensionSetupStarted".to_string(),
+      serde_json::Value::Bool(true),
+    );
+  }
+  let _ = std::fs::write(
+    marker_path(profile_dir),
+    serde_json::to_string_pretty(&marker).unwrap_or_default(),
+  );
+}
+
+/// Best-effort removal when the account itself is removed, so a signed-in
+/// Chrome profile is never left orphaned. Fails silently while Chrome is
+/// still running with that profile (files locked on Windows).
+pub fn delete_profile(app_data_dir: &Path, uuid: &str) {
+  if let Ok(dir) = profile_dir(app_data_dir, uuid) {
+    if dir.exists() {
+      let _ = std::fs::remove_dir_all(&dir);
+    }
+  }
+}
+
+fn chrome_candidates_from_env() -> Vec<PathBuf> {
+  let mut candidates = Vec::new();
+  if let Ok(custom) = std::env::var("DIEHAO_CHROME_PATH") {
+    let custom = custom.trim();
+    if !custom.is_empty() {
+      candidates.push(PathBuf::from(custom));
+    }
+  }
+  for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+    if let Ok(base) = std::env::var(var) {
+      if !base.trim().is_empty() {
+        candidates.push(
+          PathBuf::from(base)
+            .join("Google")
+            .join("Chrome")
+            .join("Application")
+            .join("chrome.exe"),
+        );
+      }
+    }
+  }
+  candidates
+}
+
+#[cfg(windows)]
+fn chrome_path_from_registry() -> Option<PathBuf> {
+  // App Paths is how Windows itself resolves `chrome.exe`.
+  for hive in ["HKLM", "HKCU"] {
+    let key =
+      format!("{hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe");
+    let output = std::process::Command::new("reg.exe")
+      .args(["query", &key, "/ve"])
+      .output()
+      .ok()?;
+    if !output.status.success() {
+      continue;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+      if let Some((_, value)) = line.split_once("REG_SZ") {
+        let path = value.trim().trim_matches('"');
+        if !path.is_empty() {
+          return Some(PathBuf::from(path));
+        }
+      }
+    }
+  }
+  None
+}
+
+pub fn find_chrome() -> Option<PathBuf> {
+  for candidate in chrome_candidates_from_env() {
+    if candidate.is_file() {
+      return Some(candidate);
+    }
+  }
+  #[cfg(windows)]
+  if let Some(path) = chrome_path_from_registry() {
+    if path.is_file() {
+      return Some(path);
+    }
+  }
+  None
+}
+
+/// Chrome's `--proxy-server` cannot carry credentials (and process
+/// arguments are visible to other local processes), so only credential-free
+/// proxies are passed through. Returns `(arg, warning)`.
+pub fn chrome_proxy_arg(proxy: Option<&url::Url>) -> (Option<String>, Option<String>) {
+  let Some(proxy) = proxy else {
+    return (None, None);
+  };
+  if !proxy.username().is_empty() || proxy.password().is_some() {
+    return (
+      None,
+      Some(
+        "该账号代理带账号密码，Chrome 无法通过启动参数安全传入，已按系统网络打开专属 Chrome"
+          .to_string(),
+      ),
+    );
+  }
+  let scheme = match proxy.scheme() {
+    "http" | "https" => proxy.scheme(),
+    "socks5" | "socks5h" => "socks5",
+    _ => {
+      return (
+        None,
+        Some("该账号代理协议不受 Chrome 启动参数支持，已按系统网络打开专属 Chrome".to_string()),
+      )
+    }
+  };
+  match (proxy.host_str(), proxy.port()) {
+    (Some(host), Some(port)) => (Some(format!("{scheme}://{host}:{port}")), None),
+    _ => (
+      None,
+      Some("该账号代理地址不完整，已按系统网络打开专属 Chrome".to_string()),
+    ),
+  }
+}
+
+pub fn chrome_args(profile_dir: &Path, proxy_arg: Option<&str>, urls: &[&str]) -> Vec<String> {
+  let mut args = vec![
+    format!("--user-data-dir={}", profile_dir.display()),
+    "--profile-directory=Default".to_string(),
+    "--no-first-run".to_string(),
+    "--no-default-browser-check".to_string(),
+  ];
+  if let Some(proxy) = proxy_arg {
+    args.push(format!("--proxy-server={proxy}"));
+  }
+  for url in urls {
+    args.push((*url).to_string());
+  }
+  args
+}
+
+pub fn status(
+  app_data_dir: &Path,
+  uuid: &str,
+  proxy_applied: bool,
+  warning: Option<String>,
+) -> Result<ChromeProfileStatus, String> {
+  let dir = profile_dir(app_data_dir, uuid)?;
+  let chrome = find_chrome();
+  Ok(ChromeProfileStatus {
+    supported: cfg!(windows),
+    chrome_found: chrome.is_some(),
+    chrome_path: chrome.map(|p| p.display().to_string()),
+    profile_exists: dir.exists(),
+    extension_setup_started: extension_setup_started(&dir),
+    profile_dir: dir.display().to_string(),
+    proxy_applied,
+    warning,
+  })
+}
+
+/// Ensure the account profile exists and open real Chrome with it.
+/// `setup_extension` forces the extension install page; otherwise the
+/// setup page is opened automatically only the first time, and later
+/// opens go straight to Muse in the same profile.
+pub fn launch(
+  app_data_dir: &Path,
+  uuid: &str,
+  alias: &str,
+  created_at_ms: u64,
+  proxy: Option<&url::Url>,
+  setup_extension: bool,
+) -> Result<ChromeProfileStatus, String> {
+  if !cfg!(windows) {
+    return Err("专属 Chrome 配置文件目前仅支持 Windows".to_string());
+  }
+  let dir = ensure_profile(app_data_dir, uuid, alias, created_at_ms)?;
+  let chrome = find_chrome().ok_or_else(|| {
+    "未找到 Google Chrome，请先安装 Chrome 后再打开该账号的专属配置文件".to_string()
+  })?;
+  let first_setup = !extension_setup_started(&dir);
+  let open_setup = setup_extension || first_setup;
+  let urls: Vec<&str> = if open_setup {
+    vec![MUSE_EXTENSION_URL, MUSE_HOME_URL]
+  } else {
+    vec![MUSE_HOME_URL]
+  };
+  let (proxy_arg, warning) = chrome_proxy_arg(proxy);
+  let args = chrome_args(&dir, proxy_arg.as_deref(), &urls);
+  std::process::Command::new(&chrome)
+    .args(&args)
+    .spawn()
+    .map_err(|e| format!("无法启动 Google Chrome：{e}"))?;
+  if open_setup {
+    mark_extension_setup_started(&dir);
+  }
+  status(app_data_dir, uuid, proxy_arg.is_some(), warning)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn rejects_path_traversal_uuid() {
+    assert!(validate_account_uuid("../evil").is_err());
+    assert!(validate_account_uuid("a/b").is_err());
+    assert!(validate_account_uuid("").is_err());
+    assert!(validate_account_uuid("123e4567-e89b-12d3-a456-426614174000").is_ok());
+  }
+
+  #[test]
+  fn profile_dir_is_per_account() {
+    let base = Path::new("C:\\data");
+    let a = profile_dir(base, "aaaaaaaa-1111-2222-3333-444444444444").unwrap();
+    let b = profile_dir(base, "bbbbbbbb-1111-2222-3333-444444444444").unwrap();
+    assert_ne!(a, b);
+    assert!(
+      a.ends_with("chrome-profiles\\aaaaaaaa-1111-2222-3333-444444444444")
+        || a.ends_with("chrome-profiles/aaaaaaaa-1111-2222-3333-444444444444")
+    );
+  }
+
+  #[test]
+  fn args_isolate_profile_and_open_setup_first() {
+    let dir = Path::new("C:\\data\\chrome-profiles\\abc");
+    let args = chrome_args(dir, None, &[MUSE_EXTENSION_URL, MUSE_HOME_URL]);
+    assert!(args[0].starts_with("--user-data-dir="));
+    assert!(args.contains(&"--profile-directory=Default".to_string()));
+    assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);
+    assert_eq!(args[args.len() - 1], MUSE_HOME_URL);
+  }
+
+  #[test]
+  fn credential_proxy_is_never_passed_to_chrome() {
+    let with_creds = url::Url::parse("http://user:secret@127.0.0.1:8080").unwrap();
+    let (arg, warning) = chrome_proxy_arg(Some(&with_creds));
+    assert!(arg.is_none());
+    assert!(warning.is_some());
+
+    let plain = url::Url::parse("socks5://127.0.0.1:1080").unwrap();
+    let (arg, warning) = chrome_proxy_arg(Some(&plain));
+    assert_eq!(arg.as_deref(), Some("socks5://127.0.0.1:1080"));
+    assert!(warning.is_none());
+  }
+}
