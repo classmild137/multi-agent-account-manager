@@ -34,47 +34,142 @@ impl SessionManager {
   ) -> Result<ChromeProfileStatus, String> {
     let (app_data_dir, account, _proxy) =
       self.chrome_profile_context(raw_provider, raw_uuid).await?;
-    chrome_profiles::status(&app_data_dir, &account.uuid, false, None)
+    chrome_profiles::status(
+      &app_data_dir,
+      &account.uuid,
+      false,
+      cfg!(windows) && account.chrome_docked,
+      None,
+    )
   }
 
-  /// Open this Muse account's own real Chrome profile. The first open
+  /// Open this Muse account's own real Chrome profile. Docked accounts
+  /// (default on Windows) show it glued over the app's right pane;
+  /// separate-window accounts get a normal Chrome window. The first open
   /// (or an explicit setup request) lands on the official Muse from Meta
-  /// extension page inside that profile; later opens go to Muse directly.
+  /// extension page inside that profile.
   pub async fn open_account_chrome_profile(
     &self,
+    app: &AppHandle,
     raw_provider: &str,
     raw_uuid: &str,
     setup_extension: bool,
   ) -> Result<ChromeProfileStatus, String> {
     let (app_data_dir, account, proxy) =
       self.chrome_profile_context(raw_provider, raw_uuid).await?;
-    chrome_profiles::launch(
+    #[cfg(windows)]
+    if account.chrome_docked {
+      let warning = self
+        .ensure_docked_chrome(app, &account, proxy.as_ref(), setup_extension, true)
+        .await?;
+      let mut status = chrome_profiles::status(
+        &app_data_dir,
+        &account.uuid,
+        warning.is_none(),
+        true,
+        warning,
+      )?;
+      status.profile_exists = true;
+      return Ok(status);
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+    #[cfg(windows)]
+    let before = crate::chrome_dock::chrome_windows();
+    let status = chrome_profiles::launch(
       &app_data_dir,
       &account.uuid,
       &account.alias,
       account.created_at_ms,
       proxy.as_ref(),
       setup_extension,
-    )
+      false,
+    )?;
+    #[cfg(windows)]
+    self
+      .track_separate_chrome_window(&account.uuid, before)
+      .await;
+    Ok(status)
+  }
+
+  /// Toggle docked-in-app vs separate Chrome window for a Muse account.
+  pub async fn set_account_chrome_docked(
+    &self,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    docked: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id =
+      ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    if !provider_id.is_muse() {
+      return Err("仅 Muse 账号支持专属 Chrome 配置文件".to_string());
+    }
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let idx = locked
+        .store
+        .accounts
+        .iter()
+        .position(|a| a.provider_id == provider_id && a.uuid == uuid)
+        .ok_or_else(|| "未找到该 Muse 账号".to_string())?;
+      if locked.store.accounts[idx].chrome_docked != docked {
+        locked.store.accounts[idx].chrome_docked = docked;
+        locked.persist_metadata()?;
+        self.mark_store_dirty();
+        let alias = locked.store.accounts[idx].alias.clone();
+        locked.notice = Some(if docked {
+          format!("已将「{alias}」的专属 Chrome 停靠到应用窗口右侧")
+        } else {
+          format!("已将「{alias}」的专属 Chrome 改为独立窗口")
+        });
+      }
+      #[cfg(desktop)]
+      Self::apply_desktop_layout_locked(app, &locked);
+      #[cfg(not(desktop))]
+      let _ = app;
+      Self::snapshot_from_locked(&locked)
+    };
+    #[cfg(windows)]
+    {
+      if docked {
+        if let Ok(mut state) = self.chrome_dock.lock() {
+          if state.closed_uuid.as_deref() == Some(uuid.as_str()) {
+            state.closed_uuid = None;
+          }
+        }
+        // The reconciliation loop docks it within ~200ms if active.
+      } else {
+        self.undock_chrome_window(&uuid, true);
+      }
+    }
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
   }
 
   /// Called right after a Muse account is created on Windows: create its
-  /// Chrome profile and open the extension setup page in it, so logging
-  /// in to a new account provisions its real Chrome automatically.
-  /// Returns a user-facing notice; never fails account creation.
+  /// Chrome profile and open the extension setup page in it (docked over
+  /// the right pane by default), so logging in to a new account
+  /// provisions its real Chrome automatically. Never fails creation.
   pub(crate) async fn auto_setup_chrome_profile_for_new_account(
     &self,
+    app: &AppHandle,
     key: &AccountKey,
   ) -> Option<String> {
     if !cfg!(windows) || !key.provider_id.is_muse() {
       return None;
     }
     match self
-      .open_account_chrome_profile(key.provider_id.as_str(), &key.uuid, true)
+      .open_account_chrome_profile(app, key.provider_id.as_str(), &key.uuid, true)
       .await
     {
       Ok(status) => {
-        let mut notice = "已为该 Muse 账号创建专属 Chrome 配置文件，并打开 Muse from Meta 扩展安装页；请在该 Chrome 窗口点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。".to_string();
+        let mut notice = if status.docked {
+          "已为该 Muse 账号创建专属 Chrome 配置文件并停靠到应用右侧，扩展安装页已打开；请点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。".to_string()
+        } else {
+          "已为该 Muse 账号创建专属 Chrome 配置文件，并打开 Muse from Meta 扩展安装页；请在该 Chrome 窗口点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。".to_string()
+        };
         if let Some(warning) = status.warning {
           notice.push_str(&warning);
         }
@@ -90,7 +185,441 @@ impl SessionManager {
     if !key.provider_id.is_muse() {
       return;
     }
+    #[cfg(windows)]
+    self.close_tracked_chrome_window(&key.uuid);
     let app_data_dir = { self.inner.lock().await.app_data_dir.clone() };
     chrome_profiles::delete_profile(&app_data_dir, &key.uuid);
+  }
+
+  #[cfg(windows)]
+  fn undock_chrome_window(&self, uuid: &str, show: bool) {
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      if state.visible_uuid.as_deref() == Some(uuid) {
+        state.visible_uuid = None;
+      }
+      if let Some(window) = state.windows.get_mut(uuid) {
+        crate::chrome_dock::restore_window(window);
+        if show {
+          crate::chrome_dock::show_window_foreground(window.hwnd);
+        }
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  fn close_tracked_chrome_window(&self, uuid: &str) {
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      if state.visible_uuid.as_deref() == Some(uuid) {
+        state.visible_uuid = None;
+      }
+      if let Some(mut window) = state.windows.remove(uuid) {
+        crate::chrome_dock::close_window(&mut window);
+      }
+    }
+  }
+
+  /// Close every docked Chrome window on app exit so no stripped,
+  /// captionless orphan windows survive the app.
+  #[cfg(windows)]
+  pub fn shutdown_chrome_dock(&self) {
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      state.visible_uuid = None;
+      for (_, mut window) in state.windows.drain() {
+        if window.docked_style {
+          crate::chrome_dock::close_window(&mut window);
+        }
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  async fn track_separate_chrome_window(
+    &self,
+    uuid: &str,
+    before: std::collections::HashMap<isize, bool>,
+  ) {
+    // Already tracked (e.g. toggled from docked): just restore + show.
+    {
+      let mut state = match self.chrome_dock.lock() {
+        Ok(state) => state,
+        Err(_) => return,
+      };
+      if let Some(window) = state.windows.get_mut(uuid) {
+        if crate::chrome_dock::is_window(window.hwnd) {
+          crate::chrome_dock::restore_window(window);
+          crate::chrome_dock::show_window_foreground(window.hwnd);
+          return;
+        }
+      }
+    }
+    for _ in 0..40 {
+      let known: std::collections::HashSet<isize> = match self.chrome_dock.lock() {
+        Ok(state) => state.windows.values().map(|w| w.hwnd).collect(),
+        Err(_) => return,
+      };
+      if let Some(hwnd) = crate::chrome_dock::find_launched_window(&before, &known) {
+        if let Ok(mut state) = self.chrome_dock.lock() {
+          state
+            .windows
+            .insert(uuid.to_string(), crate::chrome_dock::capture_window(hwnd));
+        }
+        return;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+    }
+  }
+
+  #[cfg(windows)]
+  fn main_window_hwnd(app: &AppHandle) -> Option<isize> {
+    let win = app.get_window("main")?;
+    win.hwnd().ok().map(|hwnd| hwnd.0 as isize)
+  }
+
+  #[cfg(windows)]
+  async fn dock_rect_for_app(&self, app: &AppHandle) -> Option<chrome_profiles::DockRect> {
+    let main_win = app.get_window("main")?;
+    let inner_pos = main_win.inner_position().ok()?;
+    let phys_size = main_win.inner_size().ok()?;
+    let scale = main_win.scale_factor().ok()?;
+    let locked = self.inner.lock().await;
+    let pane = chrome_profiles::pane_layout(
+      phys_size.width,
+      phys_size.height,
+      scale,
+      locked.desktop_left_pane_width,
+      locked.desktop_top_offset,
+      locked.desktop_right_inset,
+      locked.desktop_bottom_inset,
+      locked.desktop_css_zoom_x,
+      locked.desktop_css_zoom_y,
+      locked.desktop_drawer_open,
+      DESKTOP_RIGHT_DRAWER_WIDTH,
+    );
+    Some(chrome_profiles::dock_rect(inner_pos.x, inner_pos.y, &pane))
+  }
+
+  /// Whether the docked window for `uuid` should be visible right now:
+  /// it is the active account, no modal, no group chat.
+  #[cfg(windows)]
+  async fn dock_should_show(&self, uuid: &str) -> bool {
+    let locked = self.inner.lock().await;
+    !locked.modal_active
+      && locked.active_group_id.is_none()
+      && locked
+        .active_slot
+        .as_ref()
+        .is_some_and(|slot| slot.account_key.provider_id.is_muse() && slot.account_key.uuid == uuid)
+  }
+
+  #[cfg(windows)]
+  async fn ensure_docked_chrome(
+    &self,
+    app: &AppHandle,
+    account: &AccountRecord,
+    proxy: Option<&Url>,
+    setup_extension: bool,
+    foreground: bool,
+  ) -> Result<Option<String>, String> {
+    let uuid = account.uuid.clone();
+    // Explicit open re-arms a user-closed docked window.
+    if foreground {
+      if let Ok(mut state) = self.chrome_dock.lock() {
+        if state.closed_uuid.as_deref() == Some(uuid.as_str()) {
+          state.closed_uuid = None;
+        }
+      }
+    }
+    let main_hwnd = Self::main_window_hwnd(app).ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
+    let rect = self
+      .dock_rect_for_app(app)
+      .await
+      .ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
+    let should_show = self.dock_should_show(&uuid).await;
+
+    // Existing tracked window: re-dock and show/hide.
+    {
+      let mut state = self
+        .chrome_dock
+        .lock()
+        .map_err(|_| "Chrome 停靠状态不可用".to_string())?;
+      if let Some(window) = state.windows.get_mut(&uuid) {
+        if crate::chrome_dock::is_window(window.hwnd) {
+          crate::chrome_dock::apply_docked_style(window, main_hwnd);
+          if should_show {
+            crate::chrome_dock::move_window(
+              window.hwnd,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              true,
+            );
+            if foreground {
+              crate::chrome_dock::show_window_foreground(window.hwnd);
+            }
+            state.visible_uuid = Some(uuid.clone());
+          } else {
+            crate::chrome_dock::hide_window(window.hwnd);
+            if state.visible_uuid.as_deref() == Some(uuid.as_str()) {
+              state.visible_uuid = None;
+            }
+          }
+          return Ok(None);
+        }
+        state.windows.remove(&uuid);
+      }
+      if state.launching_uuid.is_some() {
+        // Another launch is in flight; the loop will reconcile.
+        return Ok(None);
+      }
+      state.launching_uuid = Some(uuid.clone());
+    }
+
+    let result = self
+      .launch_and_dock_chrome(app, account, proxy, setup_extension, foreground)
+      .await;
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      if state.launching_uuid.as_deref() == Some(uuid.as_str()) {
+        state.launching_uuid = None;
+      }
+    }
+    result
+  }
+
+  #[cfg(windows)]
+  async fn launch_and_dock_chrome(
+    &self,
+    app: &AppHandle,
+    account: &AccountRecord,
+    proxy: Option<&Url>,
+    setup_extension: bool,
+    foreground: bool,
+  ) -> Result<Option<String>, String> {
+    let uuid = account.uuid.clone();
+    let (app_data_dir, _, _) = self
+      .chrome_profile_context(account.provider_id.as_str(), &uuid)
+      .await?;
+    let before = crate::chrome_dock::chrome_windows();
+    let status = chrome_profiles::launch(
+      &app_data_dir,
+      &uuid,
+      &account.alias,
+      account.created_at_ms,
+      proxy,
+      setup_extension,
+      true,
+    )?;
+    let main_hwnd = Self::main_window_hwnd(app).ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
+    for _ in 0..60 {
+      let known: std::collections::HashSet<isize> = match self.chrome_dock.lock() {
+        Ok(state) => state.windows.values().map(|w| w.hwnd).collect(),
+        Err(_) => return Err("Chrome 停靠状态不可用".to_string()),
+      };
+      if let Some(hwnd) = crate::chrome_dock::find_launched_window(&before, &known) {
+        let rect = self.dock_rect_for_app(app).await;
+        let should_show = self.dock_should_show(&uuid).await;
+        let mut state = self
+          .chrome_dock
+          .lock()
+          .map_err(|_| "Chrome 停靠状态不可用".to_string())?;
+        let mut window = crate::chrome_dock::capture_window(hwnd);
+        crate::chrome_dock::apply_docked_style(&mut window, main_hwnd);
+        if should_show {
+          if let Some(rect) = rect {
+            crate::chrome_dock::move_window(hwnd, rect.x, rect.y, rect.width, rect.height, true);
+          } else {
+            crate::chrome_dock::show_window_noactivate(hwnd);
+          }
+          if foreground {
+            crate::chrome_dock::show_window_foreground(hwnd);
+          }
+          state.visible_uuid = Some(uuid.clone());
+        } else {
+          crate::chrome_dock::hide_window(hwnd);
+        }
+        state.windows.insert(uuid.clone(), window);
+        return Ok(status.warning);
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+    }
+    Err("Chrome 已启动，但未能定位其窗口进行停靠；可在账号设置中改为独立窗口后重试".to_string())
+  }
+
+  #[cfg(windows)]
+  pub fn start_chrome_dock_loop(self: &Arc<Self>, app: AppHandle) {
+    {
+      let mut state = match self.chrome_dock.lock() {
+        Ok(state) => state,
+        Err(_) => return,
+      };
+      if state.loop_started {
+        return;
+      }
+      state.loop_started = true;
+    }
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      loop {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        mgr.reconcile_chrome_dock(&app).await;
+      }
+    });
+  }
+
+  #[cfg(windows)]
+  async fn reconcile_chrome_dock(self: &Arc<Self>, app: &AppHandle) {
+    // Desired docked account from app state.
+    let (active_uuid, desired) = {
+      let locked = self.inner.lock().await;
+      let active_uuid = locked
+        .active_slot
+        .as_ref()
+        .map(|slot| slot.account_key.uuid.clone());
+      let desired = if locked.modal_active || locked.active_group_id.is_some() {
+        None
+      } else {
+        locked.active_slot.as_ref().and_then(|slot| {
+          if !slot.account_key.provider_id.is_muse() {
+            return None;
+          }
+          locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| {
+              a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid
+            })
+            .filter(|a| a.chrome_docked)
+            .map(|account| {
+              let proxy = Self::resolve_account_effective_proxy(&locked.store, account)
+                .ok()
+                .flatten();
+              (account.clone(), proxy)
+            })
+        })
+      };
+      (active_uuid, desired)
+    };
+
+    let main_hwnd = Self::main_window_hwnd(app);
+    let main_visible = app
+      .get_window("main")
+      .map(|win| win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false))
+      .unwrap_or(false);
+
+    // State transitions: activation change re-arms user-closed windows;
+    // a vanished visible window counts as user-closed.
+    let desired_uuid = desired.as_ref().map(|(account, _)| account.uuid.clone());
+    {
+      let mut state = match self.chrome_dock.lock() {
+        Ok(state) => state,
+        Err(_) => return,
+      };
+      if state.last_active_uuid != active_uuid {
+        state.last_active_uuid = active_uuid.clone();
+        state.closed_uuid = None;
+      }
+      let vanished: Vec<String> = state
+        .windows
+        .iter()
+        .filter(|(_, window)| !crate::chrome_dock::is_window(window.hwnd))
+        .map(|(uuid, _)| uuid.clone())
+        .collect();
+      for uuid in vanished {
+        state.windows.remove(&uuid);
+        if state.visible_uuid.as_deref() == Some(uuid.as_str()) {
+          state.visible_uuid = None;
+          state.closed_uuid = Some(uuid);
+        }
+      }
+      // Hide every docked window that is not the desired one.
+      for (uuid, window) in state.windows.iter() {
+        if window.docked_style && Some(uuid) != desired_uuid.as_ref() {
+          crate::chrome_dock::hide_window(window.hwnd);
+        }
+      }
+      if desired_uuid.is_none() {
+        state.visible_uuid = None;
+      }
+    }
+
+    let Some((account, proxy)) = desired else {
+      return;
+    };
+    let uuid = account.uuid.clone();
+
+    // Foreground gate: keep docked Chrome only while the app, the
+    // docked Chrome, one of its owned dialogs, or another Chrome window
+    // (extension popup) is in front.
+    let foreground = crate::chrome_dock::foreground_hwnd();
+    let docked_hwnd = match self.chrome_dock.lock() {
+      Ok(state) => state.windows.get(&uuid).map(|w| w.hwnd),
+      Err(_) => return,
+    };
+    let foreground_ok = main_visible
+      && (Some(foreground) == main_hwnd
+        || Some(foreground) == docked_hwnd
+        || crate::chrome_dock::window_owner(foreground) == docked_hwnd.unwrap_or(0)
+          && docked_hwnd.is_some()
+        || crate::chrome_dock::chrome_windows().contains_key(&foreground));
+    if !foreground_ok {
+      if let Ok(mut state) = self.chrome_dock.lock() {
+        if let Some(window) = state.windows.get(&uuid) {
+          if window.docked_style {
+            crate::chrome_dock::hide_window(window.hwnd);
+          }
+        }
+        if state.visible_uuid.as_deref() == Some(uuid.as_str()) {
+          state.visible_uuid = None;
+        }
+      }
+      return;
+    }
+
+    let (has_window, user_closed, launching) = match self.chrome_dock.lock() {
+      Ok(state) => (
+        state
+          .windows
+          .get(&uuid)
+          .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd)),
+        state.closed_uuid.as_deref() == Some(uuid.as_str()),
+        state.launching_uuid.is_some(),
+      ),
+      Err(_) => return,
+    };
+    if !has_window {
+      if user_closed || launching {
+        return;
+      }
+      if let Err(err) = self
+        .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false)
+        .await
+      {
+        if let Ok(mut state) = self.chrome_dock.lock() {
+          state.closed_uuid = Some(uuid.clone());
+        }
+        let snap = {
+          let mut locked = self.inner.lock().await;
+          locked.notice = Some(format!(
+            "专属 Chrome 停靠失败：{err}。可在账号设置中改为独立窗口。"
+          ));
+          Self::snapshot_from_locked(&locked)
+        };
+        self.emit_snapshot(app, &snap);
+      }
+      return;
+    }
+
+    // Follow main window move/resize and re-show after minimize/modal.
+    let (Some(main_hwnd), Some(rect)) = (main_hwnd, self.dock_rect_for_app(app).await) else {
+      return;
+    };
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      if let Some(window) = state.windows.get_mut(&uuid) {
+        crate::chrome_dock::apply_docked_style(window, main_hwnd);
+        crate::chrome_dock::move_window(window.hwnd, rect.x, rect.y, rect.width, rect.height, true);
+        state.visible_uuid = Some(uuid.clone());
+      }
+    }
   }
 }

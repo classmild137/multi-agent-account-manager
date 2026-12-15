@@ -765,6 +765,10 @@ pub struct AccountRecord {
   pub cookie_session_only: bool,
   #[serde(default)]
   pub lightweight_chat: bool,
+  /// Windows Muse accounts: dock the account's real Chrome profile
+  /// window over the app's right pane instead of a separate window.
+  #[serde(default = "default_true")]
+  pub chrome_docked: bool,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub cue_agents: Vec<CueAgentProfile>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1631,6 +1635,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("lightweight_chat"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+      let chrome_docked = item_obj
+        .get("chromeDocked")
+        .or_else(|| item_obj.get("chrome_docked"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
       if cookie_expires_at_ms.is_some() {
         cookie_session_only = false;
       }
@@ -1715,6 +1724,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         cookie_expires_at_ms,
         cookie_session_only,
         lightweight_chat,
+        chrome_docked,
         cue_agents,
         active_cue_agent_uid,
       });

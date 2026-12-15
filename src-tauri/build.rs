@@ -4,6 +4,7 @@ const APP_COMMANDS: &[&str] = &[
   "add_account",
   "get_chrome_profile_status",
   "open_account_chrome_profile",
+  "set_account_chrome_docked",
   "rename_account",
   "test_account_proxy",
   "update_relay_proxy_settings",

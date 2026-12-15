@@ -1,0 +1,344 @@
+//! Docked Chrome window mechanics (Windows).
+//!
+//! Chrome cannot be embedded into another app's window, so docked mode
+//! keeps the account's real Chrome profile window as an owned, captionless
+//! top-level window glued exactly over the app's right pane. Switching
+//! accounts hides/shows the per-account Chrome windows; the profile data
+//! stays standalone in the app data directory and the user's own Chrome
+//! profile is never touched.
+//!
+//! Raw Win32 FFI is used instead of the `windows` crate so the exact
+//! signatures stay under our control across crate versions.
+
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct DockWindow {
+  pub hwnd: isize,
+  pub original_style: isize,
+  pub original_ex_style: isize,
+  pub original_parent: isize,
+  /// Caption stripped + owner set (docked) vs restored separate window.
+  pub docked_style: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ChromeDockState {
+  pub windows: HashMap<String, DockWindow>,
+  pub visible_uuid: Option<String>,
+  /// Account whose docked window the user closed; do not relaunch until
+  /// the account is re-selected or the Chrome button is pressed.
+  pub closed_uuid: Option<String>,
+  pub launching_uuid: Option<String>,
+  pub last_active_uuid: Option<String>,
+  pub loop_started: bool,
+}
+
+#[cfg(not(windows))]
+pub fn is_window(_hwnd: isize) -> bool {
+  false
+}
+
+#[cfg(windows)]
+mod imp {
+  use super::DockWindow;
+  use std::collections::HashMap;
+  use std::ffi::c_void;
+
+  type Hwnd = isize;
+  type Bool = i32;
+
+  const GWLP_HWNDPARENT: i32 = -8;
+  const GWLP_STYLE: i32 = -16;
+  const GWLP_EXSTYLE: i32 = -20;
+  const WS_CAPTION: isize = 0x00C0_0000;
+  const WS_THICKFRAME: isize = 0x0004_0000;
+  const WS_MINIMIZEBOX: isize = 0x0002_0000;
+  const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+  const WS_SYSMENU: isize = 0x0008_0000;
+  const WS_EX_APPWINDOW: isize = 0x0004_0000;
+  const SW_HIDE: i32 = 0;
+  const SW_SHOWNA: i32 = 8;
+  const SW_RESTORE: i32 = 9;
+  const SWP_NOSIZE: u32 = 0x0001;
+  const SWP_NOMOVE: u32 = 0x0002;
+  const SWP_NOZORDER: u32 = 0x0004;
+  const SWP_NOACTIVATE: u32 = 0x0010;
+  const SWP_FRAMECHANGED: u32 = 0x0020;
+  const SWP_SHOWWINDOW: u32 = 0x0040;
+  const WM_CLOSE: u32 = 0x0010;
+  const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+  #[repr(C)]
+  #[derive(Default, Clone, Copy)]
+  struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+  }
+
+  extern "system" {
+    fn EnumWindows(callback: extern "system" fn(Hwnd, isize) -> Bool, lparam: isize) -> Bool;
+    fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+    fn IsWindow(hwnd: Hwnd) -> Bool;
+    fn IsWindowVisible(hwnd: Hwnd) -> Bool;
+    fn IsIconic(hwnd: Hwnd) -> Bool;
+    fn GetForegroundWindow() -> Hwnd;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
+    fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    fn SetWindowPos(
+      hwnd: Hwnd,
+      insert_after: Hwnd,
+      x: i32,
+      y: i32,
+      cx: i32,
+      cy: i32,
+      flags: u32,
+    ) -> Bool;
+    fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;
+    fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Bool;
+    fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
+    fn BringWindowToTop(hwnd: Hwnd) -> Bool;
+    fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+    fn OpenProcess(access: u32, inherit: Bool, pid: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(
+      process: *mut c_void,
+      flags: u32,
+      buf: *mut u16,
+      size: *mut u32,
+    ) -> Bool;
+    fn CloseHandle(handle: *mut c_void) -> Bool;
+  }
+
+  pub fn is_window(hwnd: Hwnd) -> bool {
+    hwnd != 0 && unsafe { IsWindow(hwnd) != 0 }
+  }
+
+  pub fn is_visible(hwnd: Hwnd) -> bool {
+    is_window(hwnd) && unsafe { IsWindowVisible(hwnd) != 0 }
+  }
+
+  pub fn is_minimized(hwnd: Hwnd) -> bool {
+    is_window(hwnd) && unsafe { IsIconic(hwnd) != 0 }
+  }
+
+  pub fn foreground_hwnd() -> Hwnd {
+    unsafe { GetForegroundWindow() }
+  }
+
+  /// Owner window (GW_OWNER), for dialogs/popups owned by docked Chrome.
+  pub fn window_owner(hwnd: Hwnd) -> Hwnd {
+    if hwnd == 0 {
+      return 0;
+    }
+    unsafe { GetWindow(hwnd, 4) }
+  }
+
+  fn process_image_is_chrome(pid: u32) -> bool {
+    if pid == 0 {
+      return false;
+    }
+    unsafe {
+      let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+      if process.is_null() {
+        return false;
+      }
+      let mut buf = [0u16; 1024];
+      let mut size = buf.len() as u32;
+      let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
+      CloseHandle(process);
+      if ok == 0 {
+        return false;
+      }
+      let path = String::from_utf16_lossy(&buf[..size as usize]).to_ascii_lowercase();
+      path.ends_with("\\chrome.exe") || path.ends_with("/chrome.exe")
+    }
+  }
+
+  extern "system" fn enum_callback(hwnd: Hwnd, lparam: isize) -> Bool {
+    let out = unsafe { &mut *(lparam as *mut HashMap<Hwnd, bool>) };
+    let mut class_buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32) };
+    if len <= 0 {
+      return 1;
+    }
+    let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if class != "Chrome_WidgetWin_1" {
+      return 1;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if !process_image_is_chrome(pid) {
+      return 1;
+    }
+    // Skip Chrome's tiny hidden helper windows; real browser windows and
+    // our hidden docked windows keep a dock-sized rectangle.
+    let mut rect = Rect::default();
+    let has_rect = unsafe { GetWindowRect(hwnd, &mut rect) != 0 };
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if has_rect && width < 200 && height < 200 {
+      return 1;
+    }
+    out.insert(hwnd, unsafe { IsWindowVisible(hwnd) != 0 });
+    1
+  }
+
+  /// All top-level Chrome browser windows: hwnd -> visible.
+  pub fn chrome_windows() -> HashMap<Hwnd, bool> {
+    let mut out: HashMap<Hwnd, bool> = HashMap::new();
+    unsafe {
+      EnumWindows(enum_callback, &mut out as *mut _ as isize);
+    }
+    out
+  }
+
+  /// Window that appeared (or became visible) since `before`, excluding
+  /// windows already tracked for other accounts.
+  pub fn find_launched_window(
+    before: &HashMap<Hwnd, bool>,
+    known: &std::collections::HashSet<Hwnd>,
+  ) -> Option<Hwnd> {
+    let now = chrome_windows();
+    let mut candidates: Vec<Hwnd> = now
+      .iter()
+      .filter(|(hwnd, visible)| {
+        **visible && !known.contains(hwnd) && before.get(hwnd).copied() != Some(true)
+      })
+      .map(|(hwnd, _)| *hwnd)
+      .collect();
+    candidates.sort_unstable();
+    candidates.into_iter().next()
+  }
+
+  pub fn capture_window(hwnd: Hwnd) -> DockWindow {
+    unsafe {
+      DockWindow {
+        hwnd,
+        original_style: GetWindowLongPtrW(hwnd, GWLP_STYLE),
+        original_ex_style: GetWindowLongPtrW(hwnd, GWLP_EXSTYLE),
+        original_parent: GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT),
+        docked_style: false,
+      }
+    }
+  }
+
+  fn set_style(hwnd: Hwnd, style: isize, ex_style: isize, parent: Hwnd) {
+    unsafe {
+      ShowWindow(hwnd, SW_HIDE);
+      SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, parent);
+      SetWindowLongPtrW(hwnd, GWLP_STYLE, style);
+      SetWindowLongPtrW(hwnd, GWLP_EXSTYLE, ex_style);
+      SetWindowPos(
+        hwnd,
+        0,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+      );
+    }
+  }
+
+  /// Strip caption/frame and make the Chrome window owned by the app so
+  /// it stays above the app window and minimizes with it.
+  pub fn apply_docked_style(window: &mut DockWindow, main_hwnd: Hwnd) {
+    if !is_window(window.hwnd) || window.docked_style {
+      return;
+    }
+    let style = window.original_style
+      & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
+    let ex_style = window.original_ex_style & !WS_EX_APPWINDOW;
+    set_style(window.hwnd, style, ex_style, main_hwnd);
+    window.docked_style = true;
+  }
+
+  /// Restore a docked window to a normal separate Chrome window.
+  pub fn restore_window(window: &mut DockWindow) {
+    if !is_window(window.hwnd) || !window.docked_style {
+      return;
+    }
+    set_style(
+      window.hwnd,
+      window.original_style,
+      window.original_ex_style,
+      window.original_parent,
+    );
+    window.docked_style = false;
+  }
+
+  pub fn hide_window(hwnd: Hwnd) {
+    if is_window(hwnd) {
+      unsafe { ShowWindow(hwnd, SW_HIDE) };
+    }
+  }
+
+  pub fn show_window_noactivate(hwnd: Hwnd) {
+    if is_window(hwnd) {
+      unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+    }
+  }
+
+  pub fn show_window_foreground(hwnd: Hwnd) {
+    if is_window(hwnd) {
+      unsafe {
+        if IsIconic(hwnd) != 0 {
+          ShowWindow(hwnd, SW_RESTORE);
+        } else {
+          ShowWindow(hwnd, SW_SHOWNA);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+      }
+    }
+  }
+
+  pub fn window_rect(hwnd: Hwnd) -> Option<(i32, i32, i32, i32)> {
+    if !is_window(hwnd) {
+      return None;
+    }
+    let mut rect = Rect::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+      return None;
+    }
+    Some((
+      rect.left,
+      rect.top,
+      rect.right - rect.left,
+      rect.bottom - rect.top,
+    ))
+  }
+
+  pub fn move_window(hwnd: Hwnd, x: i32, y: i32, width: i32, height: i32, show: bool) {
+    if !is_window(hwnd) || width <= 1 || height <= 1 {
+      return;
+    }
+    if window_rect(hwnd) == Some((x, y, width, height)) && (!show || is_visible(hwnd)) {
+      return;
+    }
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if show {
+      flags |= SWP_SHOWWINDOW;
+    }
+    unsafe {
+      SetWindowPos(hwnd, 0, x, y, width, height, flags);
+    }
+  }
+
+  pub fn close_window(window: &mut DockWindow) {
+    if !is_window(window.hwnd) {
+      return;
+    }
+    restore_window(window);
+    unsafe {
+      PostMessageW(window.hwnd, WM_CLOSE, 0, 0);
+    }
+  }
+}
+
+#[cfg(windows)]
+pub use imp::*;

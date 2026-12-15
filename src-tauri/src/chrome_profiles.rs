@@ -31,6 +31,8 @@ pub struct ChromeProfileStatus {
   pub extension_setup_started: bool,
   /// An account proxy without credentials was passed to Chrome.
   pub proxy_applied: bool,
+  /// The profile window docks over the app's right pane.
+  pub docked: bool,
   pub warning: Option<String>,
 }
 
@@ -243,6 +245,7 @@ pub fn status(
   app_data_dir: &Path,
   uuid: &str,
   proxy_applied: bool,
+  docked: bool,
   warning: Option<String>,
 ) -> Result<ChromeProfileStatus, String> {
   let dir = profile_dir(app_data_dir, uuid)?;
@@ -255,8 +258,94 @@ pub fn status(
     extension_setup_started: extension_setup_started(&dir),
     profile_dir: dir.display().to_string(),
     proxy_applied,
+    docked,
     warning,
   })
+}
+
+/// Physical-pixel layout of the app's right pane, shared by the account
+/// WebView placement and the docked Chrome window so both occupy exactly
+/// the same rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneLayout {
+  pub left_phys: u32,
+  pub top_phys: u32,
+  pub right_phys: u32,
+  pub height_phys: u32,
+  pub drawer_open: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pane_layout(
+  phys_width: u32,
+  phys_height: u32,
+  scale: f64,
+  left_pane_width: f64,
+  top_offset: f64,
+  right_inset: f64,
+  bottom_inset: f64,
+  zoom_x: f64,
+  zoom_y: f64,
+  drawer_open_flag: bool,
+  drawer_width: f64,
+) -> PaneLayout {
+  let scale = if scale.is_finite() && scale > 0.0 {
+    scale
+  } else {
+    1.0
+  };
+  let win_w = phys_width as f64 / scale;
+  let win_h = phys_height as f64 / scale;
+  let zoom_x = zoom_x.clamp(0.5, 3.0);
+  let zoom_y = zoom_y.clamp(0.5, 3.0);
+  let left_pane_w = (left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0));
+  let top_offset_w = (top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0));
+  let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_width);
+  let top_phys = ((top_offset_w * scale).round().max(0.0) as u32).min(phys_height);
+  let right_inset_phys = ((right_inset * zoom_x * scale).round().max(0.0) as u32)
+    .min(phys_width.saturating_sub(left_phys));
+  let bottom_inset_phys = ((bottom_inset * zoom_y * scale).round().max(0.0) as u32)
+    .min(phys_height.saturating_sub(top_phys));
+  let drawer_open = drawer_open_flag && (win_w - left_pane_w) >= 620.0;
+  let drawer_phys = if drawer_open {
+    (((drawer_width * zoom_x) * scale).round().max(0.0) as u32).min(
+      phys_width
+        .saturating_sub(left_phys)
+        .saturating_sub(right_inset_phys),
+    )
+  } else {
+    0
+  };
+  PaneLayout {
+    left_phys,
+    top_phys,
+    right_phys: phys_width
+      .saturating_sub(left_phys)
+      .saturating_sub(drawer_phys)
+      .saturating_sub(right_inset_phys),
+    height_phys: phys_height
+      .saturating_sub(top_phys)
+      .saturating_sub(bottom_inset_phys),
+    drawer_open,
+  }
+}
+
+/// Screen-space rectangle for the docked Chrome window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockRect {
+  pub x: i32,
+  pub y: i32,
+  pub width: i32,
+  pub height: i32,
+}
+
+pub fn dock_rect(main_inner_x: i32, main_inner_y: i32, pane: &PaneLayout) -> DockRect {
+  DockRect {
+    x: main_inner_x + pane.left_phys as i32,
+    y: main_inner_y + pane.top_phys as i32,
+    width: pane.right_phys as i32,
+    height: pane.height_phys as i32,
+  }
 }
 
 /// Ensure the account profile exists and open real Chrome with it.
@@ -270,6 +359,7 @@ pub fn launch(
   created_at_ms: u64,
   proxy: Option<&url::Url>,
   setup_extension: bool,
+  docked: bool,
 ) -> Result<ChromeProfileStatus, String> {
   if !cfg!(windows) {
     return Err("专属 Chrome 配置文件目前仅支持 Windows".to_string());
@@ -294,7 +384,7 @@ pub fn launch(
   if open_setup {
     mark_extension_setup_started(&dir);
   }
-  status(app_data_dir, uuid, proxy_arg.is_some(), warning)
+  status(app_data_dir, uuid, proxy_arg.is_some(), docked, warning)
 }
 
 #[cfg(test)]
@@ -342,5 +432,48 @@ mod tests {
     let (arg, warning) = chrome_proxy_arg(Some(&plain));
     assert_eq!(arg.as_deref(), Some("socks5://127.0.0.1:1080"));
     assert!(warning.is_none());
+  }
+  #[test]
+  fn pane_layout_matches_right_pane() {
+    // 1240x800 logical at scale 1, 340 left pane, 52 top offset.
+    let pane = pane_layout(
+      1240, 800, 1.0, 340.0, 52.0, 0.0, 0.0, 1.0, 1.0, false, 258.0,
+    );
+    assert_eq!(pane.left_phys, 340);
+    assert_eq!(pane.top_phys, 52);
+    assert_eq!(pane.right_phys, 900);
+    assert_eq!(pane.height_phys, 748);
+    let rect = dock_rect(100, 50, &pane);
+    assert_eq!(
+      rect,
+      DockRect {
+        x: 440,
+        y: 102,
+        width: 900,
+        height: 748
+      }
+    );
+  }
+
+  #[test]
+  fn pane_layout_scales_and_excludes_drawer() {
+    // 2480x1600 physical at scale 2 = same logical window, drawer open.
+    let pane = pane_layout(
+      2480, 1600, 2.0, 340.0, 52.0, 0.0, 0.0, 1.0, 1.0, true, 258.0,
+    );
+    assert!(pane.drawer_open);
+    assert_eq!(pane.left_phys, 680);
+    assert_eq!(pane.top_phys, 104);
+    assert_eq!(pane.right_phys, 2480 - 680 - 516);
+    assert_eq!(pane.height_phys, 1600 - 104);
+  }
+
+  #[test]
+  fn pane_layout_clamps_tiny_windows() {
+    let pane = pane_layout(300, 200, 1.0, 340.0, 52.0, 0.0, 0.0, 1.0, 1.0, true, 258.0);
+    assert!(!pane.drawer_open);
+    assert!(pane.left_phys <= 300);
+    assert!(pane.right_phys >= 240 || pane.left_phys + pane.right_phys <= 300);
+    assert!(pane.top_phys + pane.height_phys <= 200);
   }
 }

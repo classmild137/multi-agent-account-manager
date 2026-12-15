@@ -14,10 +14,20 @@ Google Chrome asli yang terpisah, bukan hanya WebView bawaan aplikasi.
 4. Sekali saja per akun: klik **Add to Chrome**, buka ekstensinya, login
    dengan akun Muse yang sama, selesaikan intro, dan aktifkan
    **Use this browser** bila diminta.
-5. Setelah itu profil bersifat permanen. Tombol ikon Chrome di baris akun,
-   atau **Account settings → Open dedicated Chrome**, selalu membuka profil
-   yang sama. **Install / repair Muse extension** membuka lagi halaman
-   instalasi ekstensi di profil yang sama bila ekstensi terhapus.
+5. Setelah itu profil bersifat permanen. Secara default profil itu
+   **nempel (docked) di panel kanan aplikasi**: panel kiri untuk pindah
+   akun, panel kanan adalah Chrome profil akun terpilih, login di situ.
+   Pindah akun menyembunyikan Chrome akun sebelumnya (tidak ditutup) dan
+   menampilkan Chrome akun baru di posisi yang sama; membuka modal, grup
+   chat, atau akun non-Muse menyembunyikan Chrome docked agar UI aplikasi
+   tidak tertutup. Jendela mengikuti aplikasi saat digeser/di-resize/
+   di-minimize. Bila jendela Chrome docked ditutup pengguna, ia tidak
+   dibuka lagi otomatis sampai akun dipilih ulang atau tombol Chrome
+   ditekan.
+6. Di **Account settings** ada toggle docked vs jendela Chrome terpisah
+   per akun. Tombol ikon Chrome di baris akun dan **Open dedicated
+   Chrome** menghormati toggle itu; **Install / repair Muse extension**
+   membuka lagi halaman instalasi ekstensi di profil yang sama.
 
 Cookie, login Muse, ekstensi, dan riwayat tiap akun terisolasi penuh antar
 profil, sama seperti membuat profil Chrome manual untuk tiap akun. Menghapus

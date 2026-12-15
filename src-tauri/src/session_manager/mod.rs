@@ -917,6 +917,8 @@ pub struct SessionManager {
   windows_cookie_read_semaphore: Arc<tokio::sync::Semaphore>,
   #[cfg(windows)]
   windows_protocol_cookie_cache: std::sync::Mutex<HashMap<AccountKey, (String, u64)>>,
+  #[cfg(windows)]
+  chrome_dock: std::sync::Mutex<crate::chrome_dock::ChromeDockState>,
   #[cfg(any(desktop, target_os = "android"))]
   cue_login_state: std::sync::Mutex<PendingCueLoginState>,
   hark_login_state: std::sync::Mutex<PendingHarkLoginState>,
@@ -1022,6 +1024,8 @@ impl SessionManager {
       windows_cookie_read_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
       #[cfg(windows)]
       windows_protocol_cookie_cache: std::sync::Mutex::new(HashMap::new()),
+      #[cfg(windows)]
+      chrome_dock: std::sync::Mutex::new(crate::chrome_dock::ChromeDockState::default()),
       #[cfg(any(desktop, target_os = "android"))]
       cue_login_state: std::sync::Mutex::new(PendingCueLoginState::default()),
       hark_login_state: std::sync::Mutex::new(PendingHarkLoginState::default()),
@@ -2316,6 +2320,8 @@ impl SessionManager {
         }
       }
       self.start_webview_reply_notify_watcher(app.clone());
+      #[cfg(windows)]
+      self.start_chrome_dock_loop(app.clone());
     }
 
     #[cfg(mobile)]
@@ -2906,38 +2912,40 @@ impl SessionManager {
     let Ok(scale) = main_win.scale_factor() else {
       return;
     };
-    let (win_w, win_h) = (
-      (phys_size.width as f64) / scale,
-      (phys_size.height as f64) / scale,
+    let pane = crate::chrome_profiles::pane_layout(
+      phys_size.width,
+      phys_size.height,
+      scale,
+      locked.desktop_left_pane_width,
+      locked.desktop_top_offset,
+      locked.desktop_right_inset,
+      locked.desktop_bottom_inset,
+      locked.desktop_css_zoom_x,
+      locked.desktop_css_zoom_y,
+      locked.desktop_drawer_open,
+      DESKTOP_RIGHT_DRAWER_WIDTH,
     );
+    let left_phys = pane.left_phys;
+    let top_phys = pane.top_phys;
+    let right_phys = pane.right_phys;
+    let wv_height_phys = pane.height_phys;
 
-    let zoom_x = locked.desktop_css_zoom_x.clamp(0.5, 3.0);
-    let zoom_y = locked.desktop_css_zoom_y.clamp(0.5, 3.0);
-    let left_pane_w = (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0));
-    let top_offset_w = (locked.desktop_top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0));
-    let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_size.width);
-    let top_phys = ((top_offset_w * scale).round().max(0.0) as u32).min(phys_size.height);
-    let right_inset_phys = ((locked.desktop_right_inset * zoom_x * scale).round().max(0.0) as u32)
-      .min(phys_size.width.saturating_sub(left_phys));
-    let bottom_inset_phys = ((locked.desktop_bottom_inset * zoom_y * scale).round().max(0.0) as u32)
-      .min(phys_size.height.saturating_sub(top_phys));
-    let drawer_w = DESKTOP_RIGHT_DRAWER_WIDTH * zoom_x;
-    let drawer_open = locked.desktop_drawer_open && (win_w - left_pane_w) >= 620.0;
-    let drawer_phys = if drawer_open {
-      ((drawer_w * scale).round().max(0.0) as u32)
-        .min(phys_size.width.saturating_sub(left_phys).saturating_sub(right_inset_phys))
-    } else {
-      0
-    };
-    let right_phys = phys_size
-      .width
-      .saturating_sub(left_phys)
-      .saturating_sub(drawer_phys)
-      .saturating_sub(right_inset_phys);
-    let wv_height_phys = phys_size
-      .height
-      .saturating_sub(top_phys)
-      .saturating_sub(bottom_inset_phys);
+    // Docked Chrome mode (Windows Muse): the account's real Chrome
+    // profile window covers the right pane, so its WebView stays hidden.
+    let docked_chrome_active = cfg!(windows)
+      && !locked.modal_active
+      && locked.active_group_id.is_none()
+      && locked.active_slot.as_ref().is_some_and(|slot| {
+        slot.account_key.provider_id.is_muse()
+          && locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| {
+              a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid
+            })
+            .is_some_and(|a| a.chrome_docked)
+      });
 
     let active_committed_label = locked.active_slot.as_ref().and_then(|slot| {
       let hiding_native_stage = slot.account_key.provider_id.is_external()
@@ -2952,7 +2960,7 @@ impl SessionManager {
           && locked.cue_browser_waiting_uuid.as_deref() == Some(slot.account_key.uuid.as_str()))
         || (slot.account_key.provider_id.is_hark()
           && locked.hark_browser_waiting_uuid.as_deref() == Some(slot.account_key.uuid.as_str()));
-      if slot.committed && !hiding_browser_wait {
+      if slot.committed && !hiding_browser_wait && !docked_chrome_active {
         locked
           .warm_pool
           .get(&slot.account_key)

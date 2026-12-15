@@ -185,6 +185,7 @@ impl SessionManager {
         cookie_expires_at_ms: None,
         cookie_session_only: false,
         lightweight_chat: provider_id.is_xiaodou() || provider_id.is_dot(),
+        chrome_docked: true,
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
       };
@@ -248,7 +249,7 @@ impl SessionManager {
         .switch_account_internal(app, created_key.clone(), false)
         .await?;
       let chrome_notice = self
-        .auto_setup_chrome_profile_for_new_account(&created_key)
+        .auto_setup_chrome_profile_for_new_account(app, &created_key)
         .await;
       let snap = {
         let mut locked = self.inner.lock().await;
@@ -266,7 +267,7 @@ impl SessionManager {
       .switch_account_internal(app, created_key.clone(), false)
       .await?;
     if let Some(notice) = self
-      .auto_setup_chrome_profile_for_new_account(&created_key)
+      .auto_setup_chrome_profile_for_new_account(app, &created_key)
       .await
     {
       snap.notice = Some(match snap.notice {

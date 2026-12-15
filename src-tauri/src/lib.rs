@@ -1,5 +1,6 @@
 #[cfg(desktop)]
 mod browser_bridge;
+mod chrome_dock;
 mod chrome_profiles;
 mod desktop_tools;
 mod extensions;
@@ -116,6 +117,7 @@ async fn get_chrome_profile_status(
 
 #[tauri::command]
 async fn open_account_chrome_profile(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   provider_id: String,
@@ -126,7 +128,24 @@ async fn open_account_chrome_profile(
     return Err("仅账号管理页可以打开专属 Chrome 配置文件".to_string());
   }
   mgr
-    .open_account_chrome_profile(&provider_id, &uuid, setup_extension.unwrap_or(false))
+    .open_account_chrome_profile(&app, &provider_id, &uuid, setup_extension.unwrap_or(false))
+    .await
+}
+
+#[tauri::command]
+async fn set_account_chrome_docked(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  docked: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换 Chrome 停靠模式".to_string());
+  }
+  mgr
+    .set_account_chrome_docked(&app, &provider_id, &uuid, docked)
     .await
 }
 
@@ -3145,6 +3164,7 @@ pub fn run() {
       add_account,
       get_chrome_profile_status,
       open_account_chrome_profile,
+      set_account_chrome_docked,
       rename_account,
       test_account_proxy,
       update_relay_proxy_settings,
@@ -3298,6 +3318,10 @@ pub fn run() {
     .expect("error while building tauri application")
     .run(|app_handle, event| {
       if matches!(event, tauri::RunEvent::Exit) {
+        #[cfg(windows)]
+        if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
+          mgr.shutdown_chrome_dock();
+        }
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
       }

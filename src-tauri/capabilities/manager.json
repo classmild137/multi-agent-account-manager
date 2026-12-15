@@ -12,6 +12,7 @@
     "allow-add-account",
     "allow-get-chrome-profile-status",
     "allow-open-account-chrome-profile",
+    "allow-set-account-chrome-docked",
     "allow-rename-account",
     "allow-test-account-proxy",
     "allow-update-relay-proxy-settings",

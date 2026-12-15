@@ -376,6 +376,9 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
 };
 
 const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[]) => string]> = [
+  [/^已将「(.+?)」的专属 Chrome 停靠到应用窗口右侧$/, (_, alias) => `Docked ${alias}'s dedicated Chrome into the app window's right pane`],
+  [/^已将「(.+?)」的专属 Chrome 改为独立窗口$/, (_, alias) => `Switched ${alias}'s dedicated Chrome to a separate window`],
+  [/^专属 Chrome 停靠失败：(.+)。可在账号设置中改为独立窗口。$/, (_, err) => `Dedicated Chrome docking failed: ${tBackend(err)}. You can switch to a separate window in account settings.`],
   [/^账号已创建，但专属 Chrome 配置文件未能自动打开：(.+)。可在账号设置中重试。$/, (_, err) => `Account created, but its dedicated Chrome profile could not open automatically: ${tBackend(err)}. Retry from account settings.`],
   [/^已通过 Cookie 添加一个账号。(.+)$/, (_, rest) => `Account added via cookie. ${tBackend(rest)}`],
   [/^无法创建专属 Chrome 配置文件目录：(.+)$/, (_, err) => `Could not create the dedicated Chrome profile folder: ${err}`],

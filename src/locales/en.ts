@@ -1477,4 +1477,8 @@ export const english = {
   "该账号代理带账号密码，Chrome 无法通过启动参数安全传入，已按系统网络打开专属 Chrome": "This account's proxy has credentials, which cannot be passed to Chrome safely via launch arguments, so the dedicated Chrome was opened on the system network",
   "该账号代理协议不受 Chrome 启动参数支持，已按系统网络打开专属 Chrome": "This account's proxy protocol is not supported by Chrome launch arguments, so the dedicated Chrome was opened on the system network",
   "该账号代理地址不完整，已按系统网络打开专属 Chrome": "This account's proxy address is incomplete, so the dedicated Chrome was opened on the system network",
+  "停靠到应用窗口右侧（左侧切换账号，右侧即该账号的 Chrome；关闭则使用独立 Chrome 窗口）": "Dock into the app window's right pane (switch accounts on the left, this account's Chrome fills the right; off = separate Chrome window)",
+  "创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。": "After creation, a dedicated Google Chrome profile is generated for this Muse account and docked into the app window's right pane on the Muse from Meta extension install page. Click Add to Chrome and sign in to the same account; afterwards, switching accounts on the left swaps the Chrome profile on the right.",
+  "仅账号管理页可以切换 Chrome 停靠模式": "Only the account manager page can toggle Chrome docking",
+  "已为该 Muse 账号创建专属 Chrome 配置文件并停靠到应用右侧，扩展安装页已打开；请点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。": "Created a dedicated Chrome profile for this Muse account, docked into the app's right pane with the extension install page open. Click Add to Chrome and sign in to the same Muse account to finish pairing.",
 } as const;

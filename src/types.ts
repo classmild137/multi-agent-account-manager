@@ -393,6 +393,7 @@ export interface AccountRecord {
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;
   lightweightChat?: boolean;
+  chromeDocked?: boolean;
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
 }
@@ -405,6 +406,7 @@ export interface ChromeProfileStatus {
   profileExists: boolean;
   extensionSetupStarted: boolean;
   proxyApplied: boolean;
+  docked: boolean;
   warning: string | null;
 }
 

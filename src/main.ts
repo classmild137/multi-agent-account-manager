@@ -115,6 +115,7 @@ type AccountDraft = {
   proxyTestResult?: ProxyTestResult | null;
   confirmClear?: boolean;
   lightweightChat?: boolean;
+  chromeDocked?: boolean;
 };
 
 const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
@@ -6149,6 +6150,17 @@ async function openAccountChrome(
   uuid: string,
   setupExtension: boolean
 ): Promise<boolean> {
+  const account = snapshot?.accounts.find(
+    (a) => a.providerId === providerId && a.uuid === uuid
+  );
+  const docked = snapshot?.platform === "windows" && account?.chromeDocked !== false;
+  const isActive =
+    snapshot?.activeAccount?.providerId === providerId &&
+    snapshot?.activeAccount?.uuid === uuid;
+  if (docked && !isActive) {
+    const switched = await callCommand("switch_account", { providerId, uuid });
+    if (!switched) return false;
+  }
   try {
     const status = await invoke<ChromeProfileStatus>("open_account_chrome_profile", {
       providerId,
@@ -7490,6 +7502,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="cookie-import-section">
               <label class="modal-desc">${tHtml("专属 Chrome 配置文件（真实 Chrome）")}</label>
               <div class="modal-hint">${tHtml("该 Muse 账号拥有独立的 Google Chrome 配置文件，Cookie、Muse 登录与 Muse from Meta 扩展都与其它账号隔离。首次打开会进入扩展安装页，点击 Add to Chrome 并登录同一 Muse 账号即可；之后每次打开都复用同一配置文件。")}</div>
+              <label class="modal-check-row">
+                <input id="modal-chrome-docked-toggle" class="setting-checkbox" type="checkbox" ${modal.chromeDocked !== false ? "checked" : ""} ${saving ? "disabled" : ""} />
+                <span>${tHtml("停靠到应用窗口右侧（左侧切换账号，右侧即该账号的 Chrome；关闭则使用独立 Chrome 窗口）")}</span>
+              </label>
               <div class="cookie-import-actions">
                 <button id="modal-open-chrome-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开专属 Chrome")}</button>
                 <button id="modal-setup-chrome-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("安装 / 修复 Muse 扩展")}</button>
@@ -7497,7 +7513,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           ` : ""}
           ${creating && targetProviderId === "muse" && platform === "windows" ? `
-            <div class="modal-hint">${tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并打开 Muse from Meta 扩展安装页；在该 Chrome 窗口点击 Add to Chrome 并登录同一账号，浏览器任务即可走真实 Chrome。")}</div>
+            <div class="modal-hint">${tHtml("创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。")}</div>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
           <div class="cookie-import-section">
@@ -18852,6 +18868,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           timezoneDraft: acc.timezone ?? "",
           cookieDraft: "",
           lightweightChat: Boolean(acc.lightweightChat),
+          chromeDocked: acc.chromeDocked !== false,
         });
       }
     });
@@ -20866,6 +20883,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
 
   document
+    .querySelector<HTMLInputElement>("#modal-chrome-docked-toggle")
+    ?.addEventListener("change", (ev) => {
+      if (modal.kind !== "rename") return;
+      modal.chromeDocked = (ev.target as HTMLInputElement).checked;
+    });
+
+  document
     .querySelectorAll<HTMLInputElement>(
       "#ext-agent-name-input, #ext-agent-url-input, #ext-agent-key-input, #ext-agent-model-input, #ext-agent-cmd-input, #ext-agent-args-input, #ext-agent-workdir-input"
     )
@@ -21042,6 +21066,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             providerId: currentModal.account.providerId,
             uuid: currentModal.account.uuid,
             enabled: Boolean(currentModal.lightweightChat),
+          });
+        }
+        if (
+          saved &&
+          currentModal.kind === "rename" &&
+          currentModal.account.providerId === "muse" &&
+          (currentModal.chromeDocked !== false) !==
+            (currentModal.account.chromeDocked !== false)
+        ) {
+          saved = await callCommand("set_account_chrome_docked", {
+            providerId: currentModal.account.providerId,
+            uuid: currentModal.account.uuid,
+            docked: currentModal.chromeDocked !== false,
           });
         }
       } finally {
