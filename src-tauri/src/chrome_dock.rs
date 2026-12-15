@@ -137,7 +137,7 @@ mod imp {
     unsafe { GetWindow(hwnd, 4) }
   }
 
-  fn process_image_is_chrome(pid: u32) -> bool {
+  fn process_image_is_browser(pid: u32) -> bool {
     if pid == 0 {
       return false;
     }
@@ -154,7 +154,10 @@ mod imp {
         return false;
       }
       let path = String::from_utf16_lossy(&buf[..size as usize]).to_ascii_lowercase();
-      path.ends_with("\\chrome.exe") || path.ends_with("/chrome.exe")
+      path.ends_with("\\chrome.exe")
+        || path.ends_with("/chrome.exe")
+        || path.ends_with("\\msedge.exe")
+        || path.ends_with("/msedge.exe")
     }
   }
 
@@ -171,7 +174,7 @@ mod imp {
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if !process_image_is_chrome(pid) {
+    if !process_image_is_browser(pid) {
       return 1;
     }
     // Skip Chrome's tiny hidden helper windows; real browser windows and

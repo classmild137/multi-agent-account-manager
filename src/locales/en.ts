@@ -1481,4 +1481,5 @@ export const english = {
   "创建后将自动为该 Muse 账号生成独立的 Google Chrome 配置文件，并停靠到应用窗口右侧打开 Muse from Meta 扩展安装页；点击 Add to Chrome 并登录同一账号，之后左侧切换账号、右侧即该账号的 Chrome。": "After creation, a dedicated Google Chrome profile is generated for this Muse account and docked into the app window's right pane on the Muse from Meta extension install page. Click Add to Chrome and sign in to the same account; afterwards, switching accounts on the left swaps the Chrome profile on the right.",
   "仅账号管理页可以切换 Chrome 停靠模式": "Only the account manager page can toggle Chrome docking",
   "已为该 Muse 账号创建专属 Chrome 配置文件并停靠到应用右侧，扩展安装页已打开；请点击 Add to Chrome，并登录同一个 Muse 账号完成绑定。": "Created a dedicated Chrome profile for this Muse account, docked into the app's right pane with the extension install page open. Click Add to Chrome and sign in to the same Muse account to finish pairing.",
+  "未找到 Google Chrome 或 Microsoft Edge，请先安装其中之一后再打开该账号的专属配置文件": "Neither Google Chrome nor Microsoft Edge was found. Install one of them, then open this account's dedicated profile",
 } as const;

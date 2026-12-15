@@ -382,7 +382,7 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^账号已创建，但专属 Chrome 配置文件未能自动打开：(.+)。可在账号设置中重试。$/, (_, err) => `Account created, but its dedicated Chrome profile could not open automatically: ${tBackend(err)}. Retry from account settings.`],
   [/^已通过 Cookie 添加一个账号。(.+)$/, (_, rest) => `Account added via cookie. ${tBackend(rest)}`],
   [/^无法创建专属 Chrome 配置文件目录：(.+)$/, (_, err) => `Could not create the dedicated Chrome profile folder: ${err}`],
-  [/^无法启动 Google Chrome：(.+)$/, (_, err) => `Could not launch Google Chrome: ${err}`],
+  [/^无法启动 (.+?)：(.+)$/, (_, name, err) => `Could not launch ${name}: ${err}`],
   [/^(.+?)\s*·\s*每日$/, (_, p) => `${tBackend(p)} · Daily`],
   [/^(.+?)\s*·\s*每月$/, (_, p) => `${tBackend(p)} · Monthly`],
   [/^(?:已使用|已用)\s*(\d+(?:\.\d+)?)%$/, (_, pct) => `Used ${pct}%`],

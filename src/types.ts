@@ -402,6 +402,7 @@ export interface ChromeProfileStatus {
   supported: boolean;
   chromeFound: boolean;
   chromePath: string | null;
+  browserName?: string | null;
   profileDir: string;
   profileExists: boolean;
   extensionSetupStarted: boolean;

@@ -25,6 +25,8 @@ pub struct ChromeProfileStatus {
   pub supported: bool,
   pub chrome_found: bool,
   pub chrome_path: Option<String>,
+  /// "Google Chrome" or the "Microsoft Edge" fallback.
+  pub browser_name: Option<String>,
   pub profile_dir: String,
   pub profile_exists: bool,
   /// The extension setup page has been opened in this profile at least once.
@@ -125,24 +127,66 @@ pub fn delete_profile(app_data_dir: &Path, uuid: &str) {
   }
 }
 
-fn chrome_candidates_from_env() -> Vec<PathBuf> {
+/// A Chromium browser that can install the Muse from Meta extension.
+/// Google Chrome is first choice; Microsoft Edge (present on every
+/// Windows PC, same `--user-data-dir` standalone profiles, can install
+/// Chrome Web Store extensions) is the automatic fallback so Muse can
+/// still run docked inside the app when Chrome is not installed.
+#[derive(Debug, Clone)]
+pub struct BrowserExe {
+  pub path: PathBuf,
+  pub name: &'static str,
+}
+
+fn browser_name_for_path(path: &Path) -> &'static str {
+  let file = path
+    .file_name()
+    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    .unwrap_or_default();
+  if file == "msedge.exe" {
+    "Microsoft Edge"
+  } else {
+    "Google Chrome"
+  }
+}
+
+fn browser_candidates() -> Vec<BrowserExe> {
   let mut candidates = Vec::new();
   if let Ok(custom) = std::env::var("DIEHAO_CHROME_PATH") {
     let custom = custom.trim();
     if !custom.is_empty() {
-      candidates.push(PathBuf::from(custom));
+      let path = PathBuf::from(custom);
+      candidates.push(BrowserExe {
+        name: browser_name_for_path(&path),
+        path,
+      });
     }
   }
   for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
     if let Ok(base) = std::env::var(var) {
       if !base.trim().is_empty() {
-        candidates.push(
-          PathBuf::from(base)
+        candidates.push(BrowserExe {
+          path: PathBuf::from(&base)
             .join("Google")
             .join("Chrome")
             .join("Application")
             .join("chrome.exe"),
-        );
+          name: "Google Chrome",
+        });
+      }
+    }
+  }
+  for var in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
+    if let Ok(base) = std::env::var(var) {
+      if !base.trim().is_empty() {
+        candidates.push(BrowserExe {
+          path: PathBuf::from(&base)
+            .join("Microsoft")
+            .join("Edge")
+            .join("Application")
+            .join("msedge.exe"),
+          name: "Microsoft Edge",
+        });
       }
     }
   }
@@ -150,11 +194,11 @@ fn chrome_candidates_from_env() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn chrome_path_from_registry() -> Option<PathBuf> {
-  // App Paths is how Windows itself resolves `chrome.exe`.
+fn browser_path_from_registry(exe_name: &str) -> Option<PathBuf> {
+  // App Paths is how Windows itself resolves `chrome.exe` / `msedge.exe`.
   for hive in ["HKLM", "HKCU"] {
     let key =
-      format!("{hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe");
+      format!("{hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}");
     let output = std::process::Command::new("reg.exe")
       .args(["query", &key, "/ve"])
       .output()
@@ -175,16 +219,21 @@ fn chrome_path_from_registry() -> Option<PathBuf> {
   None
 }
 
-pub fn find_chrome() -> Option<PathBuf> {
-  for candidate in chrome_candidates_from_env() {
-    if candidate.is_file() {
+pub fn find_browser() -> Option<BrowserExe> {
+  for candidate in browser_candidates() {
+    if candidate.path.is_file() {
       return Some(candidate);
     }
   }
   #[cfg(windows)]
-  if let Some(path) = chrome_path_from_registry() {
-    if path.is_file() {
-      return Some(path);
+  for (exe_name, name) in [
+    ("chrome.exe", "Google Chrome"),
+    ("msedge.exe", "Microsoft Edge"),
+  ] {
+    if let Some(path) = browser_path_from_registry(exe_name) {
+      if path.is_file() {
+        return Some(BrowserExe { path, name });
+      }
     }
   }
   None
@@ -249,11 +298,12 @@ pub fn status(
   warning: Option<String>,
 ) -> Result<ChromeProfileStatus, String> {
   let dir = profile_dir(app_data_dir, uuid)?;
-  let chrome = find_chrome();
+  let browser = find_browser();
   Ok(ChromeProfileStatus {
     supported: cfg!(windows),
-    chrome_found: chrome.is_some(),
-    chrome_path: chrome.map(|p| p.display().to_string()),
+    chrome_found: browser.is_some(),
+    chrome_path: browser.as_ref().map(|b| b.path.display().to_string()),
+    browser_name: browser.map(|b| b.name.to_string()),
     profile_exists: dir.exists(),
     extension_setup_started: extension_setup_started(&dir),
     profile_dir: dir.display().to_string(),
@@ -365,8 +415,9 @@ pub fn launch(
     return Err("专属 Chrome 配置文件目前仅支持 Windows".to_string());
   }
   let dir = ensure_profile(app_data_dir, uuid, alias, created_at_ms)?;
-  let chrome = find_chrome().ok_or_else(|| {
-    "未找到 Google Chrome，请先安装 Chrome 后再打开该账号的专属配置文件".to_string()
+  let browser = find_browser().ok_or_else(|| {
+    "未找到 Google Chrome 或 Microsoft Edge，请先安装其中之一后再打开该账号的专属配置文件"
+      .to_string()
   })?;
   let first_setup = !extension_setup_started(&dir);
   let open_setup = setup_extension || first_setup;
@@ -377,10 +428,10 @@ pub fn launch(
   };
   let (proxy_arg, warning) = chrome_proxy_arg(proxy);
   let args = chrome_args(&dir, proxy_arg.as_deref(), &urls);
-  std::process::Command::new(&chrome)
+  std::process::Command::new(&browser.path)
     .args(&args)
     .spawn()
-    .map_err(|e| format!("无法启动 Google Chrome：{e}"))?;
+    .map_err(|e| format!("无法启动 {}：{e}", browser.name))?;
   if open_setup {
     mark_extension_setup_started(&dir);
   }

@@ -56,10 +56,19 @@ terlihat proses lokal lain dan Chrome tidak mendukung kredensial di
 `--proxy-server`); aplikasi menampilkan peringatan dan Chrome dibuka memakai
 jaringan sistem.
 
-## Menemukan Chrome
+## Browser: Chrome, fallback Edge
 
-Urutan pencarian `chrome.exe`: variabel lingkungan `DIEHAO_CHROME_PATH`
-(override manual), folder instalasi standar di `Program Files`,
-`Program Files (x86)`, dan `LocalAppData`, lalu registry App Paths Windows.
-Bila Chrome belum terpasang, pembuatan akun tetap berhasil dan aplikasi
-menampilkan pemberitahuan untuk mencoba lagi dari pengaturan akun.
+Pilihan pertama Google Chrome. Bila Chrome tidak ditemukan di PC,
+aplikasi otomatis memakai Microsoft Edge (ada di semua Windows, profil
+standalone `--user-data-dir` yang sama, bisa memasang ekstensi Chrome
+Web Store) dengan folder profil per akun yang sama dan mekanik docking
+yang sama, jadi Muse tetap jalan di dalam aplikasi.
+
+## Menemukan browser
+
+Urutan pencarian: variabel lingkungan `DIEHAO_CHROME_PATH` (override
+manual), folder instalasi standar Chrome lalu Edge di `Program Files`,
+`Program Files (x86)`, dan `LocalAppData`, lalu registry App Paths
+Windows untuk `chrome.exe` dan `msedge.exe`. Bila keduanya tidak ada,
+pembuatan akun tetap berhasil dan aplikasi menampilkan pemberitahuan
+untuk mencoba lagi dari pengaturan akun.
