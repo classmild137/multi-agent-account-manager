@@ -1,5 +1,5 @@
 //! 24/7 mode (Windows): keep the PC awake outside quiet hours,
-//! auto-start Diehao at Windows login, and watchdog-relaunch docked
+//! auto-start MultiDeck at Windows login, and watchdog-relaunch docked
 //! Chrome profiles that die. Quiet hours (default 23:00-08:00 local)
 //! respect the user's nightly PC-off period: no sleep prevention and
 //! no watchdog relaunches then. While the PC is fully off, local
@@ -250,7 +250,8 @@ mod imp {
   /// so a moved install self-heals on next launch) or remove.
   pub fn sync_autostart(enabled: bool) -> Result<(), String> {
     let sub_key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = wide("Diehao");
+    let name = wide("MultiDeck");
+    let legacy_name = wide("Diehao");
     unsafe {
       let mut key: isize = 0;
       let rc = RegCreateKeyExW(
@@ -267,6 +268,8 @@ mod imp {
       if rc != 0 {
         return Err(format!("无法打开开机启动注册表项（{rc}）"));
       }
+      // Remove the pre-rebrand entry so Windows does not launch both.
+      unsafe { RegDeleteValueW(key, legacy_name.as_ptr()) };
       let result = if enabled {
         let exe = std::env::current_exe()
           .map_err(|err| format!("无法获取程序路径：{err}"))?;

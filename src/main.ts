@@ -367,6 +367,10 @@ type ModalMode =
       alwaysOnEnabled: boolean;
       alwaysOnQuietStart: string;
       alwaysOnQuietEnd: string;
+      backupPassword: string;
+      backupBusy?: boolean;
+      backupMessage?: string | null;
+      backupSummary?: { accountCount: number; labels: string[]; profileCount: number } | null;
       globalShortcut: string;
       autoApprove: boolean;
       isolateSameProxyKeepAlive: boolean;
@@ -3264,7 +3268,7 @@ async function openCommunityModal(force = false): Promise<void> {
 }
 
 function renderAppLogoSvg(className: string): string {
-  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="叠号" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
+  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="MultiDeck" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#0B1220"/><rect x="150" y="96" width="270" height="330" rx="36" fill="#2DD4BF" transform="rotate(10 285 261)"/><rect x="120" y="96" width="270" height="330" rx="36" fill="#38BDF8" transform="rotate(-4 255 261)"/><rect x="96" y="104" width="270" height="330" rx="36" fill="#F8FAFC"/><circle cx="231" cy="218" r="42" fill="#0B1220"/><path d="M 150 356 C 150 312 186 282 231 282 C 276 282 312 312 312 356 Q 312 368 300 368 H 162 Q 150 368 150 356 Z" fill="#0B1220"/></svg>`;
 }
 
 function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_hosted" | "webdav" {
@@ -3500,7 +3504,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
     <header class="glass-topbar" data-wx-drag="1">
       <div class="glass-topbar-left" data-wx-drag="1">
         ${renderAppLogoSvg("glass-topbar-brand-img")}
-        <span class="glass-topbar-title">${tHtml("叠号")}</span>
+        <span class="glass-topbar-title">MultiDeck</span>
         <button class="glass-icon-pill ${desktopSidebarLayout.listVisible ? "active" : ""}" data-toggle-desktop-pane="list" title="${desktopSidebarLayout.listVisible ? t("收起左侧列表") : t("展开左侧列表")}" type="button">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="10" y1="3" x2="10" y2="21"/></svg>
         </button>
@@ -5510,7 +5514,7 @@ function renderQuotaDetailPanel(
 ): string {
   const shortVal =
     typeof detail.planUsedPercent === "number"
-      ? `${detail.planUsedPercent}%`
+      ? `Used ${detail.planUsedPercent}%`
       : tBackend(splitQuotaValue(detail.planValue).main);
   const clamped =
     typeof detail.planUsedPercent === "number"
@@ -6914,10 +6918,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
     const generalTabHtml = `
       <label class="setting-row" for="modal-language-select">
-        <span class="setting-label">${tHtml("界面语言")}</span>
-        <select id="modal-language-select" class="modal-input setting-select">
-          <option value="zh-CN" lang="zh-CN" ${getLanguage() === "zh-CN" ? "selected" : ""}>简体中文</option>
-          <option value="en" lang="en" ${getLanguage() === "en" ? "selected" : ""}>English</option>
+        <span class="setting-label">Language</span>
+        <select id="modal-language-select" class="modal-input setting-select" disabled>
+          <option value="en" lang="en" selected>English</option>
         </select>
       </label>
       <div class="appearance-section">
@@ -6953,6 +6956,24 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <input id="modal-quiet-end" class="modal-input" type="time" value="${escapeHtml(modal.alwaysOnQuietEnd)}" ${saving || !modal.alwaysOnEnabled ? "disabled" : ""} />
         </div>
         <div class="modal-hint">${tHtml("安静时段外：防止系统睡眠（屏幕可熄）、Windows 登录后自动启动并预热账号、Chrome 配置文件崩溃/被关自动重启并恢复标签页。安静时段内不阻止睡眠或关机。电脑完全关机时本地 Chrome 无法工作，夜间任务请用云端定时任务；合盖/电源键动作由 Windows 电源设置决定。")}</div>
+      </div>
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <label class="modal-desc" for="modal-backup-password">Export / import accounts (encrypted backup)</label>
+        </div>
+        <input id="modal-backup-password" class="modal-input" type="password" placeholder="Backup password (at least 8 characters)" value="${escapeHtml(modal.backupPassword)}" autocomplete="new-password" ${saving || modal.backupBusy ? "disabled" : ""} />
+        <div class="preset-chips">
+          <button id="modal-backup-export" class="btn mini-test-btn" type="button" ${saving || modal.backupBusy ? "disabled" : ""}>${modal.backupBusy ? "Working…" : "Export backup…"}</button>
+          <button id="modal-backup-import" class="btn mini-test-btn" type="button" ${saving || modal.backupBusy ? "disabled" : ""}>Import backup…</button>
+        </div>
+        ${modal.backupSummary ? `
+        <div class="modal-hint">Backup contains ${modal.backupSummary.accountCount} account(s) and ${modal.backupSummary.profileCount} Chrome profile(s): ${escapeHtml(modal.backupSummary.labels.join(", "))}</div>
+        <div class="preset-chips">
+          <button id="modal-backup-apply-merge" class="btn mini-test-btn" type="button" ${modal.backupBusy ? "disabled" : ""}>Merge (keep existing accounts)</button>
+          <button id="modal-backup-apply-overwrite" class="btn mini-test-btn" type="button" ${modal.backupBusy ? "disabled" : ""}>Overwrite same accounts</button>
+        </div>` : ""}
+        ${modal.backupMessage ? `<div class="modal-hint">${escapeHtml(modal.backupMessage)}</div>` : ""}
+        <div class="modal-hint">Warning: the backup file contains your browser profiles — treat it like a password and never share it. Export closes docked Chrome windows briefly, then reopens them. After moving to another PC, accounts, extensions, history and settings carry over, but some sites may ask you to sign in again because Chrome sessions are encrypted bound to the old PC/Windows user.</div>
       </div>
       ` : ""}
       <div class="setting-field">
@@ -9456,7 +9477,7 @@ function renderAccountRowHtml(
   const chromeOnly = isChromeOnlyAccount(acc);
   let compactSubHtml = "";
   if (chromeOnly && !switching && !acc.quotaDetail && !acc.quotaText) {
-    compactSubHtml = `<div class="account-sub"><span class="quota-label-text">${tHtml("单次登录 · 用量待同步（请先在右侧 Chrome 登录）")}</span></div>`;
+    compactSubHtml = `<div class="account-sub"><span class="quota-label-text">Usage: open Muse tab / not logged in yet</span></div>`;
   } else if (switching && !hasDetail && !hasPageError) {
     compactSubHtml = `<div class="account-sub loading-text"><span class="quota-label-text">${tHtml("正在加载…")}</span></div>`;
   } else if (isLoggedOut) {
@@ -9565,6 +9586,10 @@ function renderAccountRowHtml(
           ${state.platform === "windows" && acc.providerId === "muse" && !isMobile ? `
             <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-open-chrome-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("打开该账号的专属 Chrome")}" aria-label="${tHtml("打开该账号的专属 Chrome")}" type="button">${ICON_CHROME}</button>
           ` : ""}
+          ${state.platform === "windows" && acc.providerId === "muse" && !isMobile ? `
+            <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-usage-uuid="${escapeHtml(acc.uuid)}" title="Refresh usage (opens/focuses this account's Muse tab)" aria-label="Refresh usage" type="button">${ICON_REFRESH}</button>
+          ` : ""}
+          <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-inline-rename-uuid="${escapeHtml(acc.uuid)}" title="Rename account" aria-label="Rename account" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("从本机移除")}" type="button">${ICON_TRASH}</button>
           ${isMobile && canReorder ? `<button class="mob-drag-handle" data-mob-drag-provider="${escapeHtml(acc.providerId)}" data-mob-drag-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
@@ -9922,7 +9947,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">${tHtml("叠号")}</div>
+      <div class="mobile-im-title">MultiDeck</div>
       <div class="mobile-im-header-actions">
         <button id="mobile-chat-sort-toggle-btn" class="ghost-icon-btn mobile-sort-btn ${desktopChatSortMode === "recent" ? "active" : ""}" data-chat-sort-toggle="1" type="button" title="${desktopChatSortMode === "recent" ? tHtml("当前：新消息置前（点击切回固定顺序）") : tHtml("当前：固定顺序，可拖动排序（点击切为新消息置前）")}" aria-label="${tHtml("消息列表排序")}">${ICON_SORT}<span>${desktopChatSortMode === "recent" ? tHtml("最近") : tHtml("固定")}</span></button>
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
@@ -10169,7 +10194,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
         <div class="me-profile-card">
           ${renderAppLogoSvg("me-profile-logo")}
           <div class="me-profile-meta">
-            <div class="me-profile-name">${tHtml("叠号")}</div>
+            <div class="me-profile-name">MultiDeck</div>
             <div class="me-profile-sub">${tHtml("{0} 个账号 · {1} 个群聊 · {2} 个 API/CLI", state.accounts.length, state.groupChats.length, extCount)}</div>
           </div>
         </div>
@@ -16129,6 +16154,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       alwaysOnEnabled: state.settings.alwaysOnEnabled ?? true,
       alwaysOnQuietStart: state.settings.alwaysOnQuietStart ?? "23:00",
       alwaysOnQuietEnd: state.settings.alwaysOnQuietEnd ?? "08:00",
+      backupPassword: "",
+      backupBusy: false,
+      backupMessage: null,
+      backupSummary: null,
       globalShortcut: state.settings.globalShortcut,
       autoApprove: Boolean(state.settings.autoApprove),
       isolateSameProxyKeepAlive: Boolean(state.settings.isolateSameProxyKeepAlive),
@@ -18938,6 +18967,97 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  const startInlineRename = (providerId: string, uuid: string) => {
+    const acc = state.accounts.find((a) => a.providerId === providerId && a.uuid === uuid);
+    const row = document.querySelector<HTMLElement>(
+      `.account-row[data-provider-id="${CSS.escape(providerId)}"][data-switch-uuid="${CSS.escape(uuid)}"]`
+    );
+    const aliasEl = row?.querySelector<HTMLElement>(".account-alias");
+    if (!acc || !aliasEl || row?.querySelector(".inline-rename-input")) return;
+    const input = document.createElement("input");
+    input.className = "inline-rename-input modal-input";
+    input.maxLength = 60;
+    input.value = acc.autoAlias ? "" : acc.alias;
+    input.placeholder = "Account name";
+    input.setAttribute("aria-label", "Rename account");
+    aliasEl.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      render();
+    };
+    const save = async () => {
+      if (done) return;
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return;
+      }
+      done = true;
+      await callCommand("rename_account", {
+        providerId,
+        uuid,
+        alias: name,
+        proxyUrl: acc.proxyUrl ?? "",
+        timezone: acc.timezone ?? "",
+        proxyPoolId: acc.proxyPoolId ?? "",
+        proxyPoolNodeId: acc.proxyPoolNodeId ?? "",
+        proxyViaRelay: Boolean(acc.proxyViaRelay),
+      });
+      render();
+    };
+    input.addEventListener("click", (ev) => ev.stopPropagation());
+    input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") void save();
+      else if (ev.key === "Escape") cancel();
+    });
+    input.addEventListener("blur", cancel);
+  };
+  document.querySelectorAll<HTMLElement>("[data-inline-rename-uuid]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.inlineRenameUuid;
+      if (uuid) startInlineRename(resolveElementProviderId(btn, provider.id), uuid);
+    });
+  });
+  document.querySelectorAll<HTMLElement>(".account-row[data-switch-uuid]").forEach((row) => {
+    row.addEventListener("dblclick", (ev) => {
+      if ((ev.target as HTMLElement).closest("button, input")) return;
+      const uuid = row.dataset.switchUuid;
+      if (uuid) startInlineRename(resolveElementProviderId(row, provider.id), uuid);
+    });
+    row.addEventListener("contextmenu", (ev) => {
+      if ((ev.target as HTMLElement).closest("button, input")) return;
+      ev.preventDefault();
+      const uuid = row.dataset.switchUuid;
+      if (uuid) startInlineRename(resolveElementProviderId(row, provider.id), uuid);
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-refresh-usage-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.refreshUsageUuid;
+      if (!uuid) return;
+      try {
+        await invoke("open_account_chrome_profile", {
+          providerId: resolveElementProviderId(btn, provider.id),
+          uuid,
+          setupExtension: false,
+        });
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          render();
+        }
+      }
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-lightweight-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -19534,6 +19654,73 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       modal.alwaysOnQuietEnd = (ev.currentTarget as HTMLInputElement).value || "08:00";
     }
   });
+
+  document.querySelector<HTMLInputElement>("#modal-backup-password")?.addEventListener("input", (ev) => {
+    if (modal.kind === "settings") {
+      modal.backupPassword = (ev.currentTarget as HTMLInputElement).value;
+    }
+  });
+  const runBackupAction = async (action: () => Promise<void>) => {
+    if (modal.kind !== "settings" || modal.backupBusy) return;
+    if (modal.backupPassword.trim().length < 8) {
+      modal.backupMessage = "Set a backup password of at least 8 characters first.";
+      render();
+      return;
+    }
+    modal.backupBusy = true;
+    modal.backupMessage = null;
+    render();
+    try {
+      await action();
+    } catch (err) {
+      if (modal.kind === "settings") modal.backupMessage = String(err);
+    } finally {
+      if (modal.kind === "settings") modal.backupBusy = false;
+      render();
+    }
+  };
+  document.querySelector<HTMLButtonElement>("#modal-backup-export")?.addEventListener("click", () => {
+    void runBackupAction(async () => {
+      if (modal.kind !== "settings") return;
+      const summary = await invoke<{ accountCount: number; profileCount: number } | null>(
+        "export_account_backup",
+        { password: modal.backupPassword }
+      );
+      if (modal.kind === "settings") {
+        modal.backupMessage = summary
+          ? `Exported ${summary.accountCount} account(s) and ${summary.profileCount} Chrome profile(s). Keep the file private like a password.`
+          : "Export cancelled.";
+      }
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#modal-backup-import")?.addEventListener("click", () => {
+    void runBackupAction(async () => {
+      if (modal.kind !== "settings") return;
+      const summary = await invoke<{ accountCount: number; labels: string[]; profileCount: number } | null>(
+        "inspect_account_backup",
+        { password: modal.backupPassword }
+      );
+      if (modal.kind === "settings") {
+        modal.backupSummary = summary;
+        modal.backupMessage = summary
+          ? "Backup decrypted. Choose Merge (safe default) or Overwrite below."
+          : "Import cancelled.";
+      }
+    });
+  });
+  const applyBackup = (overwrite: boolean) => {
+    void runBackupAction(async () => {
+      const ok = await callCommand("apply_account_backup", { overwrite });
+      if (modal.kind === "settings") {
+        modal.backupSummary = null;
+        modal.backupMessage = ok
+          ? "Backup imported. Accounts are pre-warming; some sites may ask to sign in again on this PC."
+          : "Import failed. Nothing was overwritten.";
+      }
+    });
+  };
+  document.querySelector<HTMLButtonElement>("#modal-backup-apply-merge")?.addEventListener("click", () => applyBackup(false));
+  document.querySelector<HTMLButtonElement>("#modal-backup-apply-overwrite")?.addEventListener("click", () => applyBackup(true));
 
   document.querySelector<HTMLInputElement>("#modal-auto-approve-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {

@@ -6,17 +6,13 @@ const LANGUAGE_STORAGE_KEY = "maam_language";
 const translations: Readonly<Record<string, string>> = english;
 
 function loadLanguage(): AppLanguage {
-  try {
-    const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
-    if (saved === "zh-CN" || saved === "en") return saved;
-  } catch {
-  }
-  return /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en";
+  // MultiDeck ships English-only UI.
+  return "en";
 }
 
 let language = loadLanguage();
 document.documentElement.lang = language;
-document.title = language === "en" ? "叠号 · AI Account Manager" : "叠号";
+document.title = "MultiDeck";
 
 export function getLanguage(): AppLanguage {
   return language;
@@ -25,7 +21,7 @@ export function getLanguage(): AppLanguage {
 export function setLanguage(next: AppLanguage): void {
   language = next;
   document.documentElement.lang = next;
-  document.title = next === "en" ? "叠号 · AI Account Manager" : "叠号";
+  document.title = "MultiDeck";
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
   } catch {

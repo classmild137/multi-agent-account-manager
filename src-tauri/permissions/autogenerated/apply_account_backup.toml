@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-account-backup"
+description = "Enables the apply_account_backup command without any pre-configured scope."
+commands.allow = ["apply_account_backup"]
+
+[[permission]]
+identifier = "deny-apply-account-backup"
+description = "Denies the apply_account_backup command without any pre-configured scope."
+commands.deny = ["apply_account_backup"]

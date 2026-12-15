@@ -1,4 +1,6 @@
-# 叠号（Multi-Agent Account Manager）
+# MultiDeck (Multi-Agent Account Manager)
+
+MultiDeck is based on the open-source [ldjx7/multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager) (Apache License 2.0, see LICENSE).
 
 **简体中文** | [English](README.en.md)
 
@@ -34,7 +36,7 @@
 
 ---
 
-基于 Tauri 2 构建的跨平台（macOS / Windows / Android / iOS）AI 助手多账号隔离、多智能体群聊编排与本地/远程桌面操控工作台，安装后应用名称为 **叠号**。
+基于 Tauri 2 构建的跨平台（macOS / Windows / Android / iOS）AI 助手多账号隔离、多智能体群聊编排与本地/远程桌面操控工作台，installed app name: **MultiDeck**。
 
 ## 支持服务与核心特性
 

@@ -331,9 +331,10 @@ pub fn usage_extension_dir(app_data_dir: &Path, uuid: &str) -> Result<PathBuf, S
 
 const USAGE_EXTENSION_MANIFEST: &str = r#"{
   "manifest_version": 3,
-  "name": "Diehao Usage",
-  "version": "1.0.0",
-  "description": "Reports this profile's Muse usage numbers to the Diehao app on this PC.",
+  "name": "MultiDeck Usage",
+  "version": "1.1.0",
+  "description": "Reports this profile's Muse usage numbers to the MultiDeck app on this PC.",
+  "permissions": ["alarms", "tabs"],
   "host_permissions": ["https://muse.ai/*", "http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
@@ -431,12 +432,22 @@ const USAGE_EXTENSION_CONTENT_JS: &str = r#"
         }
       }
       if (subscription) {
-        chrome.runtime.sendMessage({ type: 'diehao-usage', subscription, actionId });
+        chrome.runtime.sendMessage({ type: 'multideck-usage', subscription, actionId });
       }
     } catch (e) {}
   };
+  report();
   setTimeout(report, 3000);
+  setTimeout(report, 15000);
+  setTimeout(report, 60000);
   setInterval(report, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') report();
+  });
+  window.addEventListener('focus', report);
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'multideck-usage-refresh') report();
+  });
 })();
 "#;
 
@@ -449,7 +460,7 @@ const ENDPOINT = "http://127.0.0.1:__PORT__/usage";
 const TOKEN = "__TOKEN__";
 const UUID = "__UUID__";
 chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || msg.type !== 'diehao-usage' || !msg.subscription) return;
+  if (!msg || msg.type !== 'multideck-usage' || !msg.subscription) return;
   fetch(ENDPOINT, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -461,6 +472,21 @@ chrome.runtime.onMessage.addListener((msg) => {
     }),
   }).catch(() => {});
 });
+const nudgeTabs = () => {
+  chrome.tabs.query({ url: 'https://muse.ai/*' }, (tabs) => {
+    for (const tab of tabs || []) {
+      if (tab.id != null) {
+        chrome.tabs.sendMessage(tab.id, { type: 'multideck-usage-refresh' }).catch(() => {});
+      }
+    }
+  });
+};
+chrome.alarms.create('multideck-usage', { periodInMinutes: 5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'multideck-usage') nudgeTabs();
+});
+chrome.runtime.onInstalled.addListener(nudgeTabs);
+chrome.runtime.onStartup.addListener(nudgeTabs);
 "#;
 
 /// Write (or refresh) this account's companion extension with the
@@ -799,7 +825,7 @@ pub fn launch(
     &urls,
     docked,
     geometry,
-    if docked { usage_extension_dir } else { None },
+    usage_extension_dir,
   );
   std::process::Command::new(&browser.path)
     .args(&args)

@@ -1,3 +1,4 @@
+mod account_backup;
 mod always_on;
 #[cfg(desktop)]
 mod browser_bridge;
@@ -167,6 +168,107 @@ async fn set_always_on_mode(
   mgr
     .set_always_on_mode(&app, enabled, &quiet_start, &quiet_end)
     .await
+}
+
+#[tauri::command]
+async fn export_account_backup(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  password: String,
+) -> Result<Option<account_backup::BackupSummary>, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager can export a backup".to_string());
+  }
+  #[cfg(windows)]
+  {
+    use tauri_plugin_dialog::DialogExt;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app
+      .dialog()
+      .file()
+      .set_parent(&webview.window())
+      .set_file_name("multideck-backup.multideck")
+      .add_filter("MultiDeck backup", &["multideck"])
+      .save_file(move |path| {
+        let _ = sender.send(path);
+      });
+    let picked = receiver
+      .await
+      .map_err(|_| "Could not open the save dialog".to_string())?;
+    let Some(file_path) = picked else {
+      return Ok(None);
+    };
+    let path = file_path.into_path().map_err(|err| err.to_string())?;
+    mgr
+      .export_account_backup(&app, &path, &password)
+      .await
+      .map(Some)
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = (app, mgr, password);
+    Err("Account backup is currently supported on Windows".to_string())
+  }
+}
+
+#[tauri::command]
+async fn inspect_account_backup(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  password: String,
+) -> Result<Option<account_backup::BackupSummary>, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager can import a backup".to_string());
+  }
+  #[cfg(windows)]
+  {
+    use tauri_plugin_dialog::DialogExt;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app
+      .dialog()
+      .file()
+      .set_parent(&webview.window())
+      .add_filter("MultiDeck backup", &["multideck"])
+      .pick_file(move |path| {
+        let _ = sender.send(path);
+      });
+    let picked = receiver
+      .await
+      .map_err(|_| "Could not open the file dialog".to_string())?;
+    let Some(file_path) = picked else {
+      return Ok(None);
+    };
+    let path = file_path.into_path().map_err(|err| err.to_string())?;
+    mgr.inspect_account_backup(&path, &password).await.map(Some)
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = (app, mgr, password);
+    Err("Account backup is currently supported on Windows".to_string())
+  }
+}
+
+#[tauri::command]
+async fn apply_account_backup(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  overwrite: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager can import a backup".to_string());
+  }
+  #[cfg(windows)]
+  {
+    mgr.apply_account_backup(&app, overwrite).await
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = (app, mgr, overwrite);
+    Err("Account backup is currently supported on Windows".to_string())
+  }
 }
 
 #[tauri::command]
@@ -1079,9 +1181,9 @@ async fn set_app_language(
   #[cfg(desktop)]
   {
     let (toggle, quit, tooltip) = if english {
-      ("Show / Hide Window", "Quit 叠号", "叠号 · AI Account Manager")
+      ("Show / Hide Window", "Quit MultiDeck", "MultiDeck")
     } else {
-      ("显示 / 隐藏窗口", "退出叠号", "叠号 · AI 助手账号切换器")
+      ("Show / Hide Window", "Quit MultiDeck", "MultiDeck")
     };
     let items = app.state::<TrayItems>();
     items.toggle.set_text(toggle).map_err(|err| err.to_string())?;
@@ -2996,7 +3098,7 @@ pub fn run() {
 
         let toggle_item = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏窗口", true, None::<&str>)?;
         let sep_item = PredefinedMenuItem::separator(app)?;
-        let quit_item = MenuItem::with_id(app, "tray_quit", "退出叠号", true, None::<&str>)?;
+        let quit_item = MenuItem::with_id(app, "tray_quit", "Quit MultiDeck", true, None::<&str>)?;
         let tray_menu = Menu::with_items(app, &[&toggle_item, &sep_item, &quit_item])?;
         let tray_icon = match app.default_window_icon().cloned() {
           Some(icon) => icon,
@@ -3005,7 +3107,7 @@ pub fn run() {
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
-          .tooltip("叠号 · AI 助手账号切换器")
+          .tooltip("MultiDeck")
           .show_menu_on_left_click(false)
           .on_menu_event(|app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
@@ -3186,6 +3288,9 @@ pub fn run() {
       open_account_chrome_profile,
       set_account_chrome_docked,
       set_always_on_mode,
+      export_account_backup,
+      inspect_account_backup,
+      apply_account_backup,
       rename_account,
       test_account_proxy,
       update_relay_proxy_settings,

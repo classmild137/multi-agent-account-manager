@@ -76,6 +76,12 @@ impl SessionManager {
     let _ = app;
     #[cfg(windows)]
     let before = crate::chrome_dock::chrome_windows();
+    #[cfg(windows)]
+    let usage_ext_dir = self
+      .prepare_usage_extension(&app_data_dir, &account.uuid)
+      .await;
+    #[cfg(not(windows))]
+    let usage_ext_dir: Option<PathBuf> = None;
     let status = chrome_profiles::launch(
       &app_data_dir,
       &account.uuid,
@@ -85,7 +91,7 @@ impl SessionManager {
       setup_extension,
       false,
       None,
-      None,
+      usage_ext_dir.as_deref(),
     )?;
     #[cfg(windows)]
     self
@@ -122,9 +128,9 @@ impl SessionManager {
         self.mark_store_dirty();
         let alias = locked.store.accounts[idx].alias.clone();
         locked.notice = Some(if docked {
-          format!("已将「{alias}」的专属 Chrome 停靠到应用窗口右侧")
+          format!("Docked {alias}'s dedicated Chrome into the app window's right pane")
         } else {
-          format!("已将「{alias}」的专属 Chrome 改为独立窗口")
+          format!("Switched {alias}'s dedicated Chrome to a separate window")
         });
       }
       #[cfg(desktop)]
@@ -162,9 +168,9 @@ impl SessionManager {
     quiet_end: &str,
   ) -> Result<ManagerSnapshot, String> {
     let start = crate::always_on::parse_hhmm(quiet_start)
-      .ok_or_else(|| "安静时段开始时间格式应为 HH:MM".to_string())?;
+      .ok_or_else(|| "Quiet-hours start must be HH:MM".to_string())?;
     let end = crate::always_on::parse_hhmm(quiet_end)
-      .ok_or_else(|| "安静时段结束时间格式应为 HH:MM".to_string())?;
+      .ok_or_else(|| "Quiet-hours end must be HH:MM".to_string())?;
     let snap = {
       let mut locked = self.inner.lock().await;
       locked.store.settings.always_on_enabled = enabled;
@@ -174,12 +180,12 @@ impl SessionManager {
       self.mark_store_dirty();
       locked.notice = Some(if enabled {
         format!(
-          "24/7 模式已开启：{}–{} 安静时段外防止系统睡眠、开机自动启动并守护 Chrome 配置文件；安静时段内不阻止睡眠。电脑完全关机时本地 Chrome 无法工作，夜间任务请用云端定时任务。",
+          "24/7 mode on: outside quiet hours {}–{} sleep is prevented, MultiDeck starts at Windows login and guards Chrome profiles; during quiet hours sleep is not blocked. While the PC is fully off, local Chrome cannot work — use cloud scheduled tasks overnight.",
           crate::always_on::format_hhmm(start),
           crate::always_on::format_hhmm(end)
         )
       } else {
-        "24/7 模式已关闭：恢复正常睡眠，不再开机自动启动或守护重启 Chrome。".to_string()
+        "24/7 mode off: normal sleep restored, no autostart or Chrome watchdog.".to_string()
       });
       Self::snapshot_from_locked(&locked)
     };
@@ -190,7 +196,7 @@ impl SessionManager {
       if let Err(err) = crate::always_on::sync_autostart(enabled) {
         let snap = {
           let mut locked = self.inner.lock().await;
-          locked.notice = Some(format!("24/7 设置已保存，但开机自动启动同步失败：{err}"));
+          locked.notice = Some(format!("24/7 settings saved, but autostart sync failed: {err}"));
           Self::snapshot_from_locked(&locked)
         };
         self.emit_snapshot(app, &snap);
@@ -208,6 +214,206 @@ impl SessionManager {
       }
     }
     self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  /// Export a password-encrypted backup (account store + Chrome
+  /// profiles) to `path`. Docked Chrome windows are closed first so
+  /// profile files are consistent, then pre-warmed again.
+  #[cfg(windows)]
+  pub async fn export_account_backup(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    path: &Path,
+    password: &str,
+  ) -> Result<crate::account_backup::BackupSummary, String> {
+    let (app_data_dir, store) = {
+      let locked = self.inner.lock().await;
+      (locked.app_data_dir.clone(), locked.store.clone())
+    };
+    self.shutdown_chrome_dock();
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let mut profiles = Vec::new();
+    let mut skipped_total = 0usize;
+    for account in store.accounts.iter().filter(|a| a.provider_id.is_muse()) {
+      if let Ok(dir) = chrome_profiles::profile_dir(&app_data_dir, &account.uuid) {
+        if dir.exists() {
+          let (files, skipped) = crate::account_backup::collect_profile(&dir);
+          skipped_total += skipped;
+          profiles.push(crate::account_backup::BackupProfile {
+            uuid: account.uuid.clone(),
+            files,
+          });
+        }
+      }
+    }
+    let payload = crate::account_backup::BackupPayload {
+      created_at_ms: now_ms(),
+      store,
+      profiles,
+    };
+    let summary = payload.summary();
+    let bytes = crate::account_backup::encrypt_backup(&payload, password)?;
+    std::fs::write(path, &bytes).map_err(|e| format!("Failed to write backup file: {e}"))?;
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      locked.notice = Some(format!(
+        "Backup exported: {} account(s), {} Chrome profile(s){}. Treat this file like a password and never share it.",
+        summary.account_count,
+        summary.profile_count,
+        if skipped_total > 0 {
+          format!(", {skipped_total} locked file(s) skipped")
+        } else {
+          String::new()
+        }
+      ));
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    // Bring docked accounts back.
+    let mgr = Arc::clone(self);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+      mgr.prewarm_docked_accounts(&app).await;
+    });
+    Ok(summary)
+  }
+
+  /// Decrypt a backup file and stash it pending confirmation;
+  /// returns its summary. Nothing is overwritten yet.
+  #[cfg(windows)]
+  pub async fn inspect_account_backup(
+    &self,
+    path: &Path,
+    password: &str,
+  ) -> Result<crate::account_backup::BackupSummary, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read backup file: {e}"))?;
+    let payload = crate::account_backup::decrypt_backup(&bytes, password)?;
+    let summary = payload.summary();
+    let mut state = self
+      .chrome_dock
+      .lock()
+      .map_err(|_| "Backup state unavailable".to_string())?;
+    state.pending_backup = Some(payload);
+    Ok(summary)
+  }
+
+  /// Apply the inspected backup: merge accounts (same provider+uuid
+  /// skipped unless `overwrite`), restore settings, swap profile
+  /// directories from staging, then pre-warm.
+  #[cfg(windows)]
+  pub async fn apply_account_backup(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    overwrite: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let payload = {
+      let mut state = self
+        .chrome_dock
+        .lock()
+        .map_err(|_| "Backup state unavailable".to_string())?;
+      state
+        .pending_backup
+        .take()
+        .ok_or_else(|| "No backup inspected yet".to_string())?
+    };
+    let app_data_dir = { self.inner.lock().await.app_data_dir.clone() };
+    // Stage every profile first; abort before touching live data
+    // if staging fails.
+    let staging_root = app_data_dir.join(format!(".import-staging-{}", now_ms()));
+    let mut staged: Vec<(String, PathBuf)> = Vec::new();
+    for profile in &payload.profiles {
+      let staging = staging_root.join(&profile.uuid);
+      if let Err(err) = crate::account_backup::write_profile_staging(profile, &staging) {
+        let _ = std::fs::remove_dir_all(&staging_root);
+        return Err(err);
+      }
+      staged.push((profile.uuid.clone(), staging));
+    }
+    // Close docked windows so profile dirs can be swapped.
+    self.shutdown_chrome_dock();
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let existing: std::collections::HashSet<(String, String)> = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .map(|a| (a.provider_id.as_str().to_string(), a.uuid.clone()))
+        .collect()
+    };
+    let muse_uuids_existing: std::collections::HashSet<String> = existing
+      .iter()
+      .filter(|(provider, _)| provider == "muse")
+      .map(|(_, uuid)| uuid.clone())
+      .collect();
+    for (uuid, staging) in &staged {
+      if muse_uuids_existing.contains(uuid) && !overwrite {
+        continue;
+      }
+      let target = chrome_profiles::profile_dir(&app_data_dir, uuid)?;
+      if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+      }
+      if target.exists() {
+        let backup_dir = target.with_extension(format!("pre-import-{}", now_ms()));
+        std::fs::rename(&target, &backup_dir)
+          .map_err(|e| format!("Failed to move existing profile aside: {e}"))?;
+        if let Err(err) = std::fs::rename(staging, &target) {
+          let _ = std::fs::rename(&backup_dir, &target);
+          return Err(format!("Failed to install imported profile: {err}"));
+        }
+        let _ = std::fs::remove_dir_all(&backup_dir);
+      } else {
+        std::fs::rename(staging, &target)
+          .map_err(|e| format!("Failed to install imported profile: {e}"))?;
+      }
+    }
+    let _ = std::fs::remove_dir_all(&staging_root);
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let mut added = 0usize;
+      let mut replaced = 0usize;
+      for account in &payload.store.accounts {
+        match locked
+          .store
+          .accounts
+          .iter_mut()
+          .find(|a| a.provider_id == account.provider_id && a.uuid == account.uuid)
+        {
+          Some(slot) => {
+            if overwrite {
+              *slot = account.clone();
+              replaced += 1;
+            }
+          }
+          None => {
+            locked.store.accounts.push(account.clone());
+            added += 1;
+          }
+        }
+      }
+      for pool in &payload.store.proxy_pools {
+        if !locked.store.proxy_pools.iter().any(|p| p.id == pool.id) {
+          locked.store.proxy_pools.push(pool.clone());
+        }
+      }
+      locked.store.settings = payload.store.settings.clone();
+      locked.persist_metadata()?;
+      self.mark_store_dirty();
+      locked.notice = Some(format!(
+        "Backup imported: {added} account(s) added, {replaced} replaced. Accounts, extensions, history and settings carried over; some sites may ask to sign in again because Chrome sessions are bound to the old PC."
+      ));
+      Self::snapshot_from_locked(&locked)
+    };
+    // Re-apply 24/7 side effects from imported settings + pre-warm.
+    let _ = crate::always_on::sync_autostart(payload.store.settings.always_on_enabled);
+    self.emit_snapshot(app, &snap);
+    let mgr = Arc::clone(self);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+      mgr.prewarm_docked_accounts(&app).await;
+    });
     Ok(snap)
   }
 
@@ -978,7 +1184,7 @@ impl SessionManager {
         .store
         .accounts
         .iter()
-        .any(|a| a.provider_id.is_muse() && a.uuid == uuid && a.chrome_docked)
+        .any(|a| a.provider_id.is_muse() && a.uuid == uuid)
     };
     if !known {
       return false;
@@ -1130,11 +1336,15 @@ impl SessionManager {
       let now = now_ms();
       let mut launch_target: Option<(AccountRecord, Option<Url>)> = None;
       if let Ok(mut state) = self.chrome_dock.lock() {
+        let launching = state.launching_uuid.is_some();
+        let mut clear_closed: Option<String> = None;
+        let alive_map: std::collections::HashMap<String, bool> = state
+          .windows
+          .iter()
+          .map(|(uuid, w)| (uuid.clone(), crate::chrome_dock::is_window(w.hwnd)))
+          .collect();
         for (account, proxy) in &docked_accounts {
-          let alive = state
-            .windows
-            .get(&account.uuid)
-            .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd));
+          let alive = alive_map.get(&account.uuid).copied().unwrap_or(false);
           let entry = state.watchdog.entry(account.uuid.clone()).or_default();
           if alive {
             match entry.alive_since_ms {
@@ -1149,7 +1359,7 @@ impl SessionManager {
           }
           entry.alive_since_ms = None;
           if launch_target.is_none()
-            && state.launching_uuid.is_none()
+            && !launching
             && crate::always_on::watchdog_should_relaunch(
               true,
               entry.attempts,
@@ -1159,10 +1369,13 @@ impl SessionManager {
           {
             entry.next_retry_ms = now + crate::always_on::watchdog_delay_ms(entry.attempts);
             entry.attempts += 1;
-            if state.closed_uuid.as_deref() == Some(account.uuid.as_str()) {
-              state.closed_uuid = None;
-            }
+            clear_closed = Some(account.uuid.clone());
             launch_target = Some((account.clone(), proxy.clone()));
+          }
+        }
+        if let Some(uuid) = clear_closed {
+          if state.closed_uuid.as_deref() == Some(uuid.as_str()) {
+            state.closed_uuid = None;
           }
         }
       }
@@ -1271,7 +1484,7 @@ impl SessionManager {
           let snap = {
             let mut locked = self.inner.lock().await;
             locked.notice = Some(format!(
-              "专属 Chrome 停靠失败：{err}。可在账号设置中改为独立窗口。"
+              "Dedicated Chrome docking failed: {err}. You can switch to a separate window in account settings."
             ));
             Self::snapshot_from_locked(&locked)
           };

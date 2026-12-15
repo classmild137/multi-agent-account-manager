@@ -42,6 +42,8 @@ pub struct ChromeDockState {
   pub usage_tokens: HashMap<String, String>,
   /// 24/7 watchdog relaunch bookkeeping per account.
   pub watchdog: HashMap<String, WatchdogEntry>,
+  /// Decrypted backup awaiting import confirmation.
+  pub pending_backup: Option<crate::account_backup::BackupPayload>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -185,7 +187,7 @@ pub fn prewarm_candidates(
 pub fn usage_refresh_due(last_ms: Option<u64>, now_ms: u64) -> bool {
   match last_ms {
     None => true,
-    Some(last) => now_ms.saturating_sub(last) >= 240_000,
+    Some(last) => now_ms.saturating_sub(last) >= 30_000,
   }
 }
 
@@ -307,8 +309,8 @@ mod tests {
   #[test]
   fn usage_refresh_throttles_per_account() {
     assert!(usage_refresh_due(None, 1_000));
-    assert!(!usage_refresh_due(Some(1_000), 1_000 + 239_999));
-    assert!(usage_refresh_due(Some(1_000), 1_000 + 240_000));
+    assert!(!usage_refresh_due(Some(1_000), 1_000 + 29_999));
+    assert!(usage_refresh_due(Some(1_000), 1_000 + 30_000));
     assert!(!usage_refresh_due(Some(5_000), 4_000)); // clock skew
   }
 
