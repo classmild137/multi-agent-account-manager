@@ -85,6 +85,7 @@ impl SessionManager {
       setup_extension,
       false,
       None,
+      None,
     )?;
     #[cfg(windows)]
     self
@@ -393,7 +394,15 @@ impl SessionManager {
     }
 
     let result = self
-      .launch_and_dock_chrome(app, account, proxy, setup_extension, foreground, rect, should_show)
+      .launch_and_dock_chrome(
+        app,
+        account,
+        proxy,
+        setup_extension,
+        foreground,
+        rect,
+        should_show,
+      )
       .await;
     if let Ok(mut state) = self.chrome_dock.lock() {
       if state.launching_uuid.as_deref() == Some(uuid.as_str()) {
@@ -431,6 +440,11 @@ impl SessionManager {
         ..rect
       }
     };
+    // Companion usage extension (no automation flags, so Google
+    // sign-in works in the profile like a normal Chrome profile).
+    // If the endpoint is not up yet, launch without it: sign-in and
+    // browsing must never wait on usage reporting.
+    let usage_ext_dir = self.prepare_usage_extension(&app_data_dir, &uuid).await;
     let status = chrome_profiles::launch(
       &app_data_dir,
       &uuid,
@@ -440,6 +454,7 @@ impl SessionManager {
       setup_extension,
       true,
       Some(geometry),
+      usage_ext_dir.as_deref(),
     )?;
     let main_hwnd = Self::main_window_hwnd(app).ok_or_else(|| "应用主窗口尚未就绪".to_string())?;
     for _ in 0..60 {
@@ -458,7 +473,15 @@ impl SessionManager {
         crate::chrome_dock::apply_docked_style(&mut window, main_hwnd);
         if should_show {
           if let Some(rect) = rect {
-            crate::chrome_dock::move_window(hwnd, rect.x, rect.y, rect.width, rect.height, true, true);
+            crate::chrome_dock::move_window(
+              hwnd,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              true,
+              true,
+            );
           } else {
             crate::chrome_dock::show_window_noactivate(hwnd);
           }
@@ -517,12 +540,12 @@ impl SessionManager {
       tokio::time::sleep(std::time::Duration::from_millis(900)).await;
       mgr.prewarm_docked_accounts(&app_prewarm).await;
     });
+    // Localhost endpoint the per-profile companion extension posts
+    // usage numbers to (replaces CDP, whose remote-debugging flag
+    // made Google refuse sign-in in docked profiles).
     let mgr = Arc::clone(self);
     tauri::async_runtime::spawn(async move {
-      loop {
-        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-        mgr.refresh_all_chrome_usage(&app).await;
-      }
+      mgr.run_usage_endpoint(&app).await;
     });
   }
 
@@ -582,9 +605,11 @@ impl SessionManager {
       // removed it while earlier accounts were warming up.
       let still_docked = {
         let locked = self.inner.lock().await;
-        locked.store.accounts.iter().any(|a| {
-          a.uuid == *uuid && a.provider_id.is_muse() && a.chrome_docked
-        })
+        locked
+          .store
+          .accounts
+          .iter()
+          .any(|a| a.uuid == *uuid && a.provider_id.is_muse() && a.chrome_docked)
       };
       let closed = match self.chrome_dock.lock() {
         Ok(state) => state.closed_uuid.as_deref() == Some(uuid.as_str()),
@@ -597,14 +622,9 @@ impl SessionManager {
         let _ = self
           .ensure_docked_chrome(app, account, proxy.as_ref(), false, false, None)
           .await;
-        // Usage appears in the left pane without selecting the account.
-        let mgr = Arc::clone(self);
-        let app = app.clone();
-        let uuid = uuid.clone();
-        tauri::async_runtime::spawn(async move {
-          tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-          mgr.refresh_chrome_account_usage(&app, &uuid).await;
-        });
+        // Usage appears in the left pane without selecting the
+        // account: its companion extension reports from the
+        // pre-warmed muse.ai tab on its own schedule.
       }
     }
   }
@@ -615,11 +635,7 @@ impl SessionManager {
   /// accounts hide immediately, and a not-yet-running account starts
   /// launching in the background right away.
   #[cfg(windows)]
-  pub(crate) async fn instant_dock_on_switch(
-    self: &Arc<Self>,
-    app: &AppHandle,
-    key: &AccountKey,
-  ) {
+  pub(crate) async fn instant_dock_on_switch(self: &Arc<Self>, app: &AppHandle, key: &AccountKey) {
     let (target, modal_active) = {
       let locked = self.inner.lock().await;
       let target = if key.provider_id.is_muse() {
@@ -664,10 +680,7 @@ impl SessionManager {
       || (main_hwnd.is_some()
         && crate::chrome_dock::root_window(foreground_hwnd) == main_hwnd.unwrap_or(0))
       || match self.chrome_dock.lock() {
-        Ok(state) => state
-          .windows
-          .values()
-          .any(|w| w.hwnd == foreground_hwnd),
+        Ok(state) => state.windows.values().any(|w| w.hwnd == foreground_hwnd),
         Err(_) => false,
       };
     // Permanent-open: show even if another app is in front right now
@@ -711,15 +724,6 @@ impl SessionManager {
         launch_needed = state.launching_uuid.is_none();
       }
     }
-    {
-      let mgr = Arc::clone(self);
-      let app = app.clone();
-      let uuid = uuid.clone();
-      tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        mgr.refresh_chrome_account_usage(&app, &uuid).await;
-      });
-    }
     if launch_needed {
       let mgr = Arc::clone(self);
       let app = app.clone();
@@ -730,72 +734,190 @@ impl SessionManager {
       });
     }
   }
-
-  /// Read this docked account's usage from its own logged-in muse.ai
-  /// tab over the profile's localhost-only DevTools port, running the
-  /// same subscription server-action fetch the WebView flow uses.
-  /// Only usage numbers come back; cookies/tokens never leave the
-  /// profile and raw responses are never logged or persisted.
+  /// Prepare this account's companion usage extension for launch:
+  /// wait briefly for the localhost endpoint, mint/reuse the
+  /// per-account token, and write the extension copy. Returns None
+  /// (launch without usage reporting) rather than ever delaying or
+  /// breaking the profile launch itself.
   #[cfg(windows)]
-  pub(crate) async fn refresh_chrome_account_usage(
+  async fn prepare_usage_extension(&self, app_data_dir: &Path, uuid: &str) -> Option<PathBuf> {
+    let mut port = None;
+    for _ in 0..20 {
+      port = match self.chrome_dock.lock() {
+        Ok(state) => state.usage_port,
+        Err(_) => return None,
+      };
+      if port.is_some() {
+        break;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let port = port?;
+    let token = {
+      let mut state = self.chrome_dock.lock().ok()?;
+      state
+        .usage_tokens
+        .entry(uuid.to_string())
+        .or_insert_with(|| uuid::Uuid::new_v4().simple().to_string())
+        .clone()
+    };
+    let action_id = crate::protocol_muse::subscription_action_id();
+    chrome_profiles::write_usage_extension(app_data_dir, uuid, port, &token, &action_id).ok()
+  }
+
+  /// Localhost-only endpoint receiving usage reports from each
+  /// docked profile's companion extension. The extension extracts
+  /// only whitelisted usage fields from its own logged-in muse.ai
+  /// tab; cookies/tokens never leave the profile, and reports are
+  /// accepted only with the per-account token minted for this run.
+  /// No remote-debugging/automation flag is involved, so Google
+  /// account sign-in in the profile works like a normal Chrome.
+  #[cfg(windows)]
+  async fn run_usage_endpoint(self: &Arc<Self>, app: &AppHandle) {
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+      Ok(listener) => listener,
+      Err(_) => return,
+    };
+    let Ok(addr) = listener.local_addr() else {
+      return;
+    };
+    if let Ok(mut state) = self.chrome_dock.lock() {
+      state.usage_port = Some(addr.port());
+    }
+    loop {
+      let Ok((stream, peer)) = listener.accept().await else {
+        continue;
+      };
+      if !peer.ip().is_loopback() {
+        continue;
+      }
+      let mgr = Arc::clone(self);
+      let app = app.clone();
+      tauri::async_runtime::spawn(async move {
+        mgr.handle_usage_connection(&app, stream).await;
+      });
+    }
+  }
+
+  #[cfg(windows)]
+  async fn handle_usage_connection(
     self: &Arc<Self>,
     app: &AppHandle,
-    uuid: &str,
+    mut stream: tokio::net::TcpStream,
   ) {
-    // Throttle: at most one fetch per account per 4 minutes.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Read headers, then exactly Content-Length bytes of body (capped).
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+      if raw.len() > 16_384 {
+        return;
+      }
+      match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf)).await {
+        Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
+        Ok(Ok(n)) => raw.extend_from_slice(&buf[..n]),
+      }
+      if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        break pos + 4;
+      }
+    };
+    let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let mut lines = headers.lines();
+    let request_line = lines.next().unwrap_or_default();
+    if !request_line.starts_with("POST /usage ") {
+      let _ = stream
+        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await;
+      return;
+    }
+    let content_length = lines
+      .filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+          value.trim().parse::<usize>().ok()
+        } else {
+          None
+        }
+      })
+      .next()
+      .unwrap_or(0);
+    if content_length == 0 || content_length > 65_536 {
+      let _ = stream
+        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await;
+      return;
+    }
+    while raw.len() < header_end + content_length {
+      match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf)).await {
+        Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
+        Ok(Ok(n)) => raw.extend_from_slice(&buf[..n]),
+      }
+    }
+    let body = &raw[header_end..header_end + content_length];
+    let accepted = self.accept_usage_report(app, body).await;
+    let status = if accepted {
+      "204 No Content"
+    } else {
+      "403 Forbidden"
+    };
+    let _ = stream
+      .write_all(
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+      )
+      .await;
+  }
+
+  /// Validate a companion-extension usage report (token, account,
+  /// throttle, whitelisted fields) and apply it to the account's
+  /// quota display. Returns whether it was accepted.
+  #[cfg(windows)]
+  async fn accept_usage_report(self: &Arc<Self>, app: &AppHandle, body: &[u8]) -> bool {
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(body) else {
+      return false;
+    };
+    let Some((uuid, token, subscription, action_id)) =
+      chrome_profiles::sanitize_usage_report(&report)
+    else {
+      return false;
+    };
     {
       let mut state = match self.chrome_dock.lock() {
         Ok(state) => state,
-        Err(_) => return,
+        Err(_) => return false,
       };
+      if state.usage_tokens.get(&uuid) != Some(&token) {
+        return false;
+      }
       let now = now_ms();
-      if !crate::chrome_dock::usage_refresh_due(
-        state.usage_last_ms.get(uuid).copied(),
-        now,
-      ) {
-        return;
+      if !crate::chrome_dock::usage_refresh_due(state.usage_last_ms.get(&uuid).copied(), now) {
+        return true; // Valid but throttled; keep last known.
       }
-      state.usage_last_ms.insert(uuid.to_string(), now);
+      state.usage_last_ms.insert(uuid.clone(), now);
     }
-    let app_data_dir = { self.inner.lock().await.app_data_dir.clone() };
-    let Ok(profile_dir) = chrome_profiles::profile_dir(&app_data_dir, uuid) else {
-      return;
+    // Account must still exist as a docked Muse account.
+    let known = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .any(|a| a.provider_id.is_muse() && a.uuid == uuid && a.chrome_docked)
     };
-    let Some(port) = std::fs::read_to_string(profile_dir.join("DevToolsActivePort"))
-      .ok()
-      .and_then(|text| text.lines().next().and_then(|l| l.trim().parse::<u16>().ok()))
-    else {
-      return; // Profile not launched with the debug port (yet).
-    };
-    let Some(ws_url) = cdp_muse_page_ws_url(port).await else {
-      return;
-    };
-    let action_id = crate::protocol_muse::subscription_action_id();
-    let expression = usage_evaluate_expression(&action_id);
-    let Some(value) = cdp_evaluate(&ws_url, &expression).await else {
-      return;
-    };
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&value) else {
-      return;
-    };
-    if let Some(fresh_id) = parsed.get("actionId").and_then(|v| v.as_str()) {
-      if (32..=64).contains(&fresh_id.len())
-        && fresh_id.bytes().all(|b| b.is_ascii_hexdigit())
-      {
-        crate::protocol_muse::remember_subscription_action_id(fresh_id);
-      }
+    if !known {
+      return false;
     }
-    let Some(body) = parsed.get("body").and_then(|v| v.as_str()) else {
-      return; // Not signed in yet / usage unavailable: keep last known.
-    };
+    if let Some(fresh_id) = action_id {
+      crate::protocol_muse::remember_subscription_action_id(&fresh_id);
+    }
+    let wrapped = serde_json::json!({ "subscription": subscription }).to_string();
     let Some((quota_text, quota_percent, quota_detail)) =
-      crate::protocol_muse::parse_muse_subscription_response(body)
+      crate::protocol_muse::parse_muse_subscription_response(&wrapped)
     else {
-      return;
+      return false; // Not signed in yet / no usage: keep last known.
     };
     let key = AccountKey {
       provider_id: crate::providers::ProviderId::muse(),
-      uuid: uuid.to_string(),
+      uuid,
     };
     let _ = self
       .apply_detected_metadata(
@@ -810,35 +932,7 @@ impl SessionManager {
         Some(quota_detail),
       )
       .await;
-  }
-
-  /// Periodic usage refresh for every running docked Muse account, so
-  /// pre-warmed hidden accounts show remaining token without selecting
-  /// each one. Matches the 5-minute quota cadence used elsewhere.
-  #[cfg(windows)]
-  async fn refresh_all_chrome_usage(self: &Arc<Self>, app: &AppHandle) {
-    let uuids: Vec<String> = {
-      let locked = self.inner.lock().await;
-      locked
-        .store
-        .accounts
-        .iter()
-        .filter(|a| a.provider_id.is_muse() && a.chrome_docked)
-        .map(|a| a.uuid.clone())
-        .collect()
-    };
-    for uuid in uuids {
-      let running = match self.chrome_dock.lock() {
-        Ok(state) => state
-          .windows
-          .get(&uuid)
-          .is_some_and(|w| crate::chrome_dock::is_window(w.hwnd)),
-        Err(_) => return,
-      };
-      if running {
-        self.refresh_chrome_account_usage(app, &uuid).await;
-      }
-    }
+    true
   }
 
   #[cfg(windows)]
@@ -1045,150 +1139,4 @@ impl SessionManager {
       }
     }
   }
-}
-
-/// JS run inside the profile's muse.ai tab: POST the subscription
-/// server action with the page's own session (credentials stay in the
-/// profile) and return only the response text for Rust-side parsing.
-/// Falls back to discovering a rotated action id from the page scripts,
-/// mirroring protocol_muse's WebView-side discovery.
-#[cfg(windows)]
-fn usage_evaluate_expression(action_id: &str) -> String {
-  let safe_id: String = action_id
-    .chars()
-    .filter(|c| c.is_ascii_hexdigit())
-    .collect();
-  format!(
-    r#"(async () => {{
-  if (location.hostname !== 'muse.ai') return JSON.stringify({{error:'not-muse'}});
-  const post = async (id) => {{
-    const r = await fetch('/', {{method:'POST', credentials:'include',
-      headers:{{'accept':'text/x-component','content-type':'text/plain;charset=UTF-8','next-action':id}},
-      body:'[{{"includeAgreement":true}}]'}});
-    return await r.text();
-  }};
-  try {{
-    let body = await post('{safe_id}');
-    if (body.includes('percentUsed') || body.includes('percent_used')) {{
-      return JSON.stringify({{body: body.slice(0, 200000)}});
-    }}
-    const srcs = [...document.scripts].map(s => s.src)
-      .filter(u => u.includes('/_next/static/') && u.endsWith('.js')).slice(0, 12);
-    for (const src of srcs) {{
-      try {{
-        const js = await (await fetch(src, {{credentials:'include'}})).text();
-        const pos = js.indexOf('fetchSubscriptionAction');
-        if (pos < 0) continue;
-        const slice = js.slice(Math.max(0, pos - 220), pos);
-        const parts = slice.split('"').reverse();
-        const id = parts.find(p => p.length >= 32 && p.length <= 64 && /^[0-9a-fA-F]+$/.test(p));
-        if (!id || id === '{safe_id}') continue;
-        body = await post(id);
-        if (body.includes('percentUsed') || body.includes('percent_used')) {{
-          return JSON.stringify({{body: body.slice(0, 200000), actionId: id}});
-        }}
-      }} catch (e) {{}}
-    }}
-    return JSON.stringify({{error:'no-usage'}});
-  }} catch (e) {{
-    return JSON.stringify({{error:'fetch-failed'}});
-  }}
-}})()"#
-  )
-}
-
-/// Find the muse.ai page target's websocket URL on the profile's
-/// localhost DevTools port. Plain HTTP/1.0 over a raw socket so no
-/// proxy settings can interfere with a loopback request.
-#[cfg(windows)]
-async fn cdp_muse_page_ws_url(port: u16) -> Option<String> {
-  use tokio::io::{AsyncReadExt, AsyncWriteExt};
-  let mut stream = tokio::time::timeout(
-    std::time::Duration::from_secs(3),
-    tokio::net::TcpStream::connect(("127.0.0.1", port)),
-  )
-  .await
-  .ok()?
-  .ok()?;
-  let request = format!(
-    "GET /json/list HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-  );
-  stream.write_all(request.as_bytes()).await.ok()?;
-  let mut raw = Vec::new();
-  tokio::time::timeout(
-    std::time::Duration::from_secs(3),
-    stream.read_to_end(&mut raw),
-  )
-  .await
-  .ok()?
-  .ok()?;
-  let text = String::from_utf8_lossy(&raw);
-  let body = text.split("\r\n\r\n").nth(1)?;
-  let targets: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
-  for target in targets.as_array()? {
-    if target.get("type").and_then(|v| v.as_str()) != Some("page") {
-      continue;
-    }
-    let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
-    if !url.starts_with("https://muse.ai") {
-      continue;
-    }
-    let ws = target
-      .get("webSocketDebuggerUrl")
-      .and_then(|v| v.as_str())?;
-    // Only ever talk to the loopback DevTools endpoint we launched.
-    if ws.starts_with(&format!("ws://127.0.0.1:{port}/")) {
-      return Some(ws.to_string());
-    }
-  }
-  None
-}
-
-#[cfg(windows)]
-async fn cdp_evaluate(ws_url: &str, expression: &str) -> Option<String> {
-  use futures_util::{SinkExt, StreamExt};
-  let (mut socket, _) = tokio::time::timeout(
-    std::time::Duration::from_secs(5),
-    tokio_tungstenite::connect_async(ws_url),
-  )
-  .await
-  .ok()?
-  .ok()?;
-  let request = serde_json::json!({
-    "id": 1,
-    "method": "Runtime.evaluate",
-    "params": {
-      "expression": expression,
-      "awaitPromise": true,
-      "returnByValue": true,
-    }
-  });
-  socket
-    .send(tokio_tungstenite::tungstenite::Message::Text(
-      request.to_string().into(),
-    ))
-    .await
-    .ok()?;
-  let deadline = std::time::Duration::from_secs(25);
-  let read = async {
-    while let Some(message) = socket.next().await {
-      let message = message.ok()?;
-      let text = match message {
-        tokio_tungstenite::tungstenite::Message::Text(text) => text.to_string(),
-        _ => continue,
-      };
-      let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-      if value.get("id").and_then(|v| v.as_u64()) != Some(1) {
-        continue;
-      }
-      return value
-        .get("result")?
-        .get("result")?
-        .get("value")?
-        .as_str()
-        .map(str::to_string);
-    }
-    None
-  };
-  tokio::time::timeout(deadline, read).await.ok()?
 }

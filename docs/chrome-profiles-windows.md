@@ -101,15 +101,20 @@ manual dalam sesi ini tidak di-pre-warm.
 ## Sisa token / usage akun Chrome
 
 Akun mode login sekali juga menampilkan sisa token di panel kiri sama
-seperti akun WebView (Used % + batas mingguan). Caranya: profil docked
-dijalankan dengan port DevTools khusus localhost (127.0.0.1, port acak
-per profil), lalu aplikasi membaca usage dari tab muse.ai yang sudah
-login di profil itu sendiri. Cookie/token tidak pernah dikeluarkan dari
-profil dan tidak ada yang dikirim ke mana pun selain request normal ke
-muse.ai dari profil tersebut. Usage muncul setelah login pertama di
-profil itu, diperbarui berkala (±5 menit), saat pindah akun, dan untuk
-akun yang di-pre-warm walau belum dipilih. Bila belum login, panel kiri
-menampilkan status usage menunggu login, bukan angka palsu.
+seperti akun WebView (Used % + batas mingguan). Caranya: aplikasi
+memasang ekstensi pendamping kecil (Diehao Usage) di profil docked;
+ekstensi itu membaca usage dari tab muse.ai yang sudah login di profil
+itu sendiri dan mengirim hanya angka usage ke endpoint khusus
+localhost (127.0.0.1) milik aplikasi dengan token per akun. Cookie/token
+tidak pernah dikeluarkan dari profil dan tidak ada yang dikirim ke mana
+pun selain request normal ke muse.ai dari profil tersebut dan laporan
+angka usage ke aplikasi di PC yang sama. Profil tidak dijalankan dengan
+flag remote-debugging/otomasi apa pun, jadi login akun Google
+(Gmail/YouTube/login Muse via Google) di profil docked berjalan seperti
+profil Chrome normal kapan saja. Usage muncul setelah login pertama di
+profil itu, diperbarui berkala (±5 menit) selama tab muse.ai terbuka,
+dan untuk akun yang di-pre-warm walau belum dipilih. Bila belum login,
+panel kiri menampilkan status usage menunggu login, bukan angka palsu.
 
 Panel Chrome akun aktif bersifat permanent-open: tidak disembunyikan saat
 pencet Windows, buka menu Start, atau Alt-Tab ke aplikasi lain (aplikasi

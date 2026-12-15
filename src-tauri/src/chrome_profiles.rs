@@ -132,6 +132,11 @@ pub fn delete_profile(app_data_dir: &Path, uuid: &str) {
       let _ = std::fs::remove_dir_all(&dir);
     }
   }
+  if let Ok(dir) = usage_extension_dir(app_data_dir, uuid) {
+    if dir.exists() {
+      let _ = std::fs::remove_dir_all(&dir);
+    }
+  }
 }
 
 /// A Chromium browser that can install the Muse from Meta extension.
@@ -292,14 +297,313 @@ pub const KEEP_ALIVE_ARGS: [&str; 4] = [
   "--disable-features=CalculateNativeWinOcclusion",
 ];
 
-/// Localhost-only DevTools port (random per profile, written by Chrome
-/// to `DevToolsActivePort` in the profile dir) so the app can read the
-/// account's usage from its own logged-in muse.ai tab via CDP. Bound
-/// to 127.0.0.1 only; no cookies/tokens ever leave the profile.
-pub const USAGE_DEBUG_ARGS: [&str; 2] = [
-  "--remote-debugging-address=127.0.0.1",
-  "--remote-debugging-port=0",
+/// Flags that make Chrome look automated to Google (remote debugging
+/// sets `navigator.webdriver`, `--enable-automation` broadcasts an
+/// automation banner) and get Google account sign-in refused with
+/// "This browser or app may not be secure". A docked profile must sign
+/// in to Google (Gmail/YouTube/Muse-via-Google) like a normal Chrome
+/// profile at any time, so launch args must never contain these.
+pub const AUTOMATION_FLAG_PREFIXES: [&str; 4] = [
+  "--remote-debugging",
+  "--enable-automation",
+  "--webdriver",
+  "--disable-blink-features=AutomationControlled",
 ];
+
+pub fn has_automation_flag(args: &[String]) -> bool {
+  args.iter().any(|arg| {
+    AUTOMATION_FLAG_PREFIXES
+      .iter()
+      .any(|prefix| arg.starts_with(prefix))
+  })
+}
+
+/// Per-account companion extension (unpacked, loaded with
+/// `--load-extension`, which does not mark the browser as automated)
+/// that reads the account's Muse usage from its own logged-in
+/// muse.ai tab and posts only usage numbers to the app's
+/// localhost-only endpoint. This replaces the old CDP approach, whose
+/// remote-debugging flag broke Google sign-in in the profile.
+pub fn usage_extension_dir(app_data_dir: &Path, uuid: &str) -> Result<PathBuf, String> {
+  let uuid = validate_account_uuid(uuid)?;
+  Ok(app_data_dir.join("chrome-usage-extension").join(uuid))
+}
+
+const USAGE_EXTENSION_MANIFEST: &str = r#"{
+  "manifest_version": 3,
+  "name": "Diehao Usage",
+  "version": "1.0.0",
+  "description": "Reports this profile's Muse usage numbers to the Diehao app on this PC.",
+  "host_permissions": ["https://muse.ai/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://muse.ai/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
+"#;
+
+// Content script: same subscription server-action fetch the WebView
+// flow uses, run same-origin in the profile's own muse.ai tab so the
+// session never leaves the profile. Only whitelisted usage fields are
+// extracted and handed to the service worker.
+const USAGE_EXTENSION_CONTENT_JS: &str = r#"
+(() => {
+  const ACTION_ID = "__ACTION_ID__";
+  const pick = (obj, keys) => {
+    const out = {};
+    if (!obj || typeof obj !== 'object') return out;
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'string') out[k] = v.slice(0, 120);
+      else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  };
+  const findSubscription = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 4) return null;
+    const s = node.subscription && node.subscription.usage ? node.subscription : node;
+    if (s && s.usage && typeof s.usage === 'object' &&
+        ('percentUsed' in s.usage || 'percent_used' in s.usage ||
+         'quotaStatus' in s.usage || 'quota_status' in s.usage ||
+         'state' in s.usage)) {
+      const sub = pick(s, ['subscriptionType','subscription_type','usageRowLabel',
+        'usage_row_label','usageRowValueLabel','usage_row_value_label',
+        'usageRowFooter','usage_row_footer','statusSubtitle','status_subtitle',
+        'topupRowLabel','topup_row_label','topupRowValueLabel',
+        'topup_row_value_label','topupBalance','topup_balance','topupTotal',
+        'topup_total']);
+      sub.usage = pick(s.usage, ['state','percentUsed','percent_used',
+        'quotaStatus','quota_status','resetsAt','resets_at']);
+      if (s.tier && typeof s.tier.name === 'string') {
+        sub.tier = { name: s.tier.name.slice(0, 120) };
+      }
+      return sub;
+    }
+    for (const v of Object.values(node)) {
+      const found = findSubscription(v, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const parseBody = (body) => {
+    for (const line of body.split('\n')) {
+      const start = line.search(/[{\[]/);
+      if (start < 0) continue;
+      try {
+        const found = findSubscription(JSON.parse(line.slice(start)), 0);
+        if (found) return found;
+      } catch (e) {}
+    }
+    return null;
+  };
+  const post = async (id) => {
+    const r = await fetch('/', { method: 'POST', credentials: 'include',
+      headers: { 'accept': 'text/x-component',
+        'content-type': 'text/plain;charset=UTF-8', 'next-action': id },
+      body: '[{"includeAgreement":true}]' });
+    return await r.text();
+  };
+  const report = async () => {
+    try {
+      if (location.hostname !== 'muse.ai') return;
+      let subscription = parseBody(await post(ACTION_ID));
+      let actionId = null;
+      if (!subscription) {
+        const srcs = [...document.scripts].map(s => s.src)
+          .filter(u => u.includes('/_next/static/') && u.endsWith('.js'))
+          .slice(0, 12);
+        for (const src of srcs) {
+          try {
+            const js = await (await fetch(src, { credentials: 'include' })).text();
+            const pos = js.indexOf('fetchSubscriptionAction');
+            if (pos < 0) continue;
+            const slice = js.slice(Math.max(0, pos - 220), pos);
+            const id = slice.split('"').reverse()
+              .find(p => p.length >= 32 && p.length <= 64 && /^[0-9a-fA-F]+$/.test(p));
+            if (!id || id === ACTION_ID) continue;
+            subscription = parseBody(await post(id));
+            if (subscription) { actionId = id; break; }
+          } catch (e) {}
+        }
+      }
+      if (subscription) {
+        chrome.runtime.sendMessage({ type: 'diehao-usage', subscription, actionId });
+      }
+    } catch (e) {}
+  };
+  setTimeout(report, 3000);
+  setInterval(report, 5 * 60 * 1000);
+})();
+"#;
+
+// Service worker: forwards the extracted usage numbers (plus the
+// per-account token) to the app's localhost-only endpoint. Extension
+// context + host_permissions, so no CORS/private-network preflight
+// from the muse.ai page is involved.
+const USAGE_EXTENSION_BACKGROUND_JS: &str = r#"
+const ENDPOINT = "http://127.0.0.1:__PORT__/usage";
+const TOKEN = "__TOKEN__";
+const UUID = "__UUID__";
+chrome.runtime.onMessage.addListener((msg) => {
+  if (!msg || msg.type !== 'diehao-usage' || !msg.subscription) return;
+  fetch(ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      uuid: UUID,
+      token: TOKEN,
+      subscription: msg.subscription,
+      actionId: msg.actionId || null,
+    }),
+  }).catch(() => {});
+});
+"#;
+
+/// Write (or refresh) this account's companion extension with the
+/// current endpoint port, per-account token, and subscription
+/// action id. Regenerated before every docked launch; the token and
+/// port are per app run, so a stale copy from a previous run is
+/// harmless (its endpoint is gone and its token no longer matches).
+pub fn write_usage_extension(
+  app_data_dir: &Path,
+  uuid: &str,
+  port: u16,
+  token: &str,
+  action_id: &str,
+) -> Result<PathBuf, String> {
+  let uuid = validate_account_uuid(uuid)?;
+  let safe_token: String = token.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+  let safe_action: String = action_id
+    .chars()
+    .filter(|c| c.is_ascii_hexdigit())
+    .collect();
+  if safe_token.len() < 16 || safe_action.is_empty() || port == 0 {
+    return Err("usage extension config invalid".to_string());
+  }
+  let dir = usage_extension_dir(app_data_dir, &uuid)?;
+  std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建 usage 扩展目录：{e}"))?;
+  let content = USAGE_EXTENSION_CONTENT_JS.replace("__ACTION_ID__", &safe_action);
+  let background = USAGE_EXTENSION_BACKGROUND_JS
+    .replace("__PORT__", &port.to_string())
+    .replace("__TOKEN__", &safe_token)
+    .replace("__UUID__", &uuid);
+  for (name, body) in [
+    ("manifest.json", USAGE_EXTENSION_MANIFEST.to_string()),
+    ("content.js", content),
+    ("background.js", background),
+  ] {
+    std::fs::write(dir.join(name), body)
+      .map_err(|e| format!("无法写入 usage 扩展文件 {name}：{e}"))?;
+  }
+  Ok(dir)
+}
+
+/// Validate + sanitize a usage report posted by the companion
+/// extension. Returns `(uuid, token, subscription, action_id)` with
+/// only whitelisted usage fields (strings length-capped, numbers
+/// finite), so nothing else from the profile can reach the app.
+pub fn sanitize_usage_report(
+  report: &serde_json::Value,
+) -> Option<(String, String, serde_json::Value, Option<String>)> {
+  let uuid = validate_account_uuid(report.get("uuid")?.as_str()?).ok()?;
+  let token = report.get("token")?.as_str()?;
+  if token.len() < 16 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return None;
+  }
+  let sub = report.get("subscription")?.as_object()?;
+  const STR_KEYS: [&str; 16] = [
+    "subscriptionType",
+    "subscription_type",
+    "usageRowLabel",
+    "usage_row_label",
+    "usageRowValueLabel",
+    "usage_row_value_label",
+    "usageRowFooter",
+    "usage_row_footer",
+    "statusSubtitle",
+    "status_subtitle",
+    "topupRowLabel",
+    "topup_row_label",
+    "topupRowValueLabel",
+    "topup_row_value_label",
+    "state",
+    "quotaStatus",
+  ];
+  const NUM_KEYS: [&str; 6] = [
+    "topupBalance",
+    "topup_balance",
+    "topupTotal",
+    "topup_total",
+    "percentUsed",
+    "percent_used",
+  ];
+  let mut clean = serde_json::Map::new();
+  for key in STR_KEYS {
+    if let Some(v) = sub.get(key).and_then(|v| v.as_str()) {
+      clean.insert(
+        key.to_string(),
+        serde_json::Value::String(v.chars().take(120).collect()),
+      );
+    }
+  }
+  for key in NUM_KEYS {
+    if let Some(v) = sub
+      .get(key)
+      .and_then(|v| v.as_f64())
+      .filter(|v| v.is_finite())
+    {
+      clean.insert(key.to_string(), serde_json::json!(v));
+    }
+  }
+  if let Some(name) = sub
+    .get("tier")
+    .and_then(|t| t.get("name"))
+    .and_then(|v| v.as_str())
+  {
+    clean.insert(
+      "tier".to_string(),
+      serde_json::json!({ "name": name.chars().take(120).collect::<String>() }),
+    );
+  }
+  let usage = sub.get("usage")?.as_object()?;
+  let mut clean_usage = serde_json::Map::new();
+  for key in ["state", "quotaStatus", "quota_status"] {
+    if let Some(v) = usage.get(key).and_then(|v| v.as_str()) {
+      clean_usage.insert(
+        key.to_string(),
+        serde_json::Value::String(v.chars().take(120).collect()),
+      );
+    }
+  }
+  for key in ["percentUsed", "percent_used", "resetsAt", "resets_at"] {
+    if let Some(v) = usage
+      .get(key)
+      .and_then(|v| v.as_f64())
+      .filter(|v| v.is_finite())
+    {
+      clean_usage.insert(key.to_string(), serde_json::json!(v));
+    }
+  }
+  if clean_usage.is_empty() {
+    return None;
+  }
+  clean.insert("usage".to_string(), serde_json::Value::Object(clean_usage));
+  let action_id = report
+    .get("actionId")
+    .and_then(|v| v.as_str())
+    .filter(|id| (32..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    .map(str::to_string);
+  Some((
+    uuid,
+    token.to_string(),
+    serde_json::Value::Object(clean),
+    action_id,
+  ))
+}
 
 pub fn chrome_args(
   profile_dir: &Path,
@@ -307,6 +611,7 @@ pub fn chrome_args(
   urls: &[&str],
   keep_alive: bool,
   geometry: Option<DockRect>,
+  usage_extension_dir: Option<&Path>,
 ) -> Vec<String> {
   let mut args = vec![
     format!("--user-data-dir={}", profile_dir.display()),
@@ -315,9 +620,15 @@ pub fn chrome_args(
     "--no-default-browser-check".to_string(),
   ];
   if keep_alive {
-    for flag in KEEP_ALIVE_ARGS.iter().chain(USAGE_DEBUG_ARGS.iter()) {
+    for flag in KEEP_ALIVE_ARGS.iter() {
       args.push(flag.to_string());
     }
+  }
+  if let Some(ext_dir) = usage_extension_dir {
+    // Companion usage extension. Unlike remote debugging this does
+    // not mark the browser as automated, so Google sign-in keeps
+    // working in the profile like a normal Chrome profile.
+    args.push(format!("--load-extension={}", ext_dir.display()));
   }
   if let Some(rect) = geometry {
     // Start at (or offscreen from) the dock geometry so a pre-warmed
@@ -459,6 +770,7 @@ pub fn launch(
   setup_extension: bool,
   docked: bool,
   geometry: Option<DockRect>,
+  usage_extension_dir: Option<&Path>,
 ) -> Result<ChromeProfileStatus, String> {
   if !cfg!(windows) {
     return Err("专属 Chrome 配置文件目前仅支持 Windows".to_string());
@@ -476,7 +788,14 @@ pub fn launch(
     vec![MUSE_HOME_URL]
   };
   let (proxy_arg, warning) = chrome_proxy_arg(proxy);
-  let args = chrome_args(&dir, proxy_arg.as_deref(), &urls, docked, geometry);
+  let args = chrome_args(
+    &dir,
+    proxy_arg.as_deref(),
+    &urls,
+    docked,
+    geometry,
+    if docked { usage_extension_dir } else { None },
+  );
   std::process::Command::new(&browser.path)
     .args(&args)
     .spawn()
@@ -522,16 +841,31 @@ mod tests {
   #[test]
   fn args_isolate_profile_and_open_setup_first() {
     let dir = Path::new("C:\\data\\chrome-profiles\\abc");
-    let args = chrome_args(dir, None, &[MUSE_EXTENSION_URL, MUSE_HOME_URL], true, None);
+    let ext = Path::new("C:\\data\\chrome-usage-extension\\abc");
+    let args = chrome_args(
+      dir,
+      None,
+      &[MUSE_EXTENSION_URL, MUSE_HOME_URL],
+      true,
+      None,
+      Some(ext),
+    );
     assert!(args[0].starts_with("--user-data-dir="));
     assert!(args.contains(&"--profile-directory=Default".to_string()));
-    for flag in KEEP_ALIVE_ARGS.iter().chain(USAGE_DEBUG_ARGS.iter()) {
+    for flag in KEEP_ALIVE_ARGS.iter() {
       assert!(args.contains(&flag.to_string()), "missing {flag}");
     }
+    assert!(args
+      .iter()
+      .any(|a| a.starts_with("--load-extension=") && a.contains("chrome-usage-extension")));
+    // Google sign-in must work in the profile: no automation flags.
+    assert!(!has_automation_flag(&args));
     assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);
     assert_eq!(args[args.len() - 1], MUSE_HOME_URL);
     // Separate-window launches stay a normal browser window.
-    let plain = chrome_args(dir, None, &[MUSE_HOME_URL], false, None);
+    let plain = chrome_args(dir, None, &[MUSE_HOME_URL], false, None, None);
+    assert!(!has_automation_flag(&plain));
+    assert!(!plain.iter().any(|a| a.starts_with("--load-extension")));
     assert!(!plain.iter().any(|a| a.starts_with("--disable-background")));
     // Pre-warm geometry is passed through before the URLs.
     let geo = chrome_args(
@@ -545,6 +879,7 @@ mod tests {
         width: 900,
         height: 748,
       }),
+      None,
     );
     assert!(geo.contains(&"--window-position=-1400,80".to_string()));
     assert!(geo.contains(&"--window-size=900,748".to_string()));
@@ -604,5 +939,69 @@ mod tests {
     assert!(pane.left_phys <= 300);
     assert!(pane.right_phys >= 240 || pane.left_phys + pane.right_phys <= 300);
     assert!(pane.top_phys + pane.height_phys <= 200);
+  }
+
+  #[test]
+  fn automation_flags_are_detected() {
+    assert!(has_automation_flag(&[
+      "--remote-debugging-port=0".to_string()
+    ]));
+    assert!(has_automation_flag(&["--enable-automation".to_string()]));
+    assert!(!has_automation_flag(&[
+      "--user-data-dir=C:\\data".to_string(),
+      "--load-extension=C:\\data\\ext".to_string(),
+      "--disable-background-timer-throttling".to_string(),
+    ]));
+  }
+
+  #[test]
+  fn usage_extension_files_are_written_with_config() {
+    let base = std::env::temp_dir().join(format!("diehao-usage-ext-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let uuid = "aaaaaaaa-1111-2222-3333-444444444444";
+    let dir = write_usage_extension(&base, uuid, 54321, "0123456789abcdef0123", "abc123")
+      .expect("write extension");
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+    assert!(manifest.contains("https://muse.ai/*"));
+    assert!(manifest.contains("http://127.0.0.1/*"));
+    assert!(!manifest.contains("<all_urls>"));
+    let content = std::fs::read_to_string(dir.join("content.js")).unwrap();
+    assert!(content.contains("abc123"));
+    assert!(!content.contains("document.cookie"));
+    let background = std::fs::read_to_string(dir.join("background.js")).unwrap();
+    assert!(background.contains("http://127.0.0.1:54321/usage"));
+    assert!(background.contains("0123456789abcdef0123"));
+    assert!(background.contains(uuid));
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  #[test]
+  fn usage_report_is_sanitized_to_whitelisted_fields() {
+    let report = serde_json::json!({
+      "uuid": "aaaaaaaa-1111-2222-3333-444444444444",
+      "token": "0123456789abcdef0123",
+      "actionId": "0123456789abcdef0123456789abcdef",
+      "subscription": {
+        "usageRowLabel": "Weekly limit",
+        "usageRowValueLabel": "Used 72%",
+        "email": "should-not-pass@example.com",
+        "usage": { "state": "ACTIVE", "percentUsed": 72.0,
+                   "quotaStatus": "NORMAL", "resetsAt": 4102444800.0,
+                   "sessionToken": "secret" }
+      }
+    });
+    let (uuid, _token, sub, action) = sanitize_usage_report(&report).expect("valid report");
+    assert_eq!(uuid, "aaaaaaaa-1111-2222-3333-444444444444");
+    assert!(action.is_some());
+    assert_eq!(sub["usage"]["percentUsed"], serde_json::json!(72.0));
+    assert!(sub.get("email").is_none());
+    assert!(sub["usage"].get("sessionToken").is_none());
+    // Bad token / missing usage rejected.
+    let mut bad = report.clone();
+    bad["token"] = serde_json::json!("nope");
+    assert!(sanitize_usage_report(&bad).is_none());
+    let mut bad2 = report.clone();
+    bad2["subscription"]["usage"] = serde_json::json!({});
+    assert!(sanitize_usage_report(&bad2).is_none());
   }
 }

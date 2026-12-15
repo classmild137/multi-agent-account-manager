@@ -32,8 +32,14 @@ pub struct ChromeDockState {
   pub launching_uuid: Option<String>,
   pub last_active_uuid: Option<String>,
   pub loop_started: bool,
-  /// Last CDP usage fetch per account (ms), for throttling.
+  /// Last usage report accepted per account (ms), for throttling.
   pub usage_last_ms: HashMap<String, u64>,
+  /// Localhost port of the usage-report endpoint the companion
+  /// extension posts to (bound once at dock-loop start).
+  pub usage_port: Option<u16>,
+  /// Per-account token the companion extension must present; generated
+  /// per app run and written only into that account's extension copy.
+  pub usage_tokens: HashMap<String, String>,
 }
 
 #[cfg(not(windows))]
@@ -74,7 +80,9 @@ pub enum DockAction {
   /// forces it above the app window: after another app (or the Start
   /// menu) took the foreground, a merely re-shown owned window can
   /// stay behind the app in z-order, leaving a blank pane.
-  Show { raise: bool },
+  Show {
+    raise: bool,
+  },
   Hide,
   Launch,
   /// Do nothing this tick (user-closed, launching, or already correct).
@@ -98,7 +106,10 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
   // non-Muse selection (desired=false above) and account switches
   // hide it.
   if !input.main_visible
-    || matches!(input.foreground, DockForeground::Other | DockForeground::None)
+    || matches!(
+      input.foreground,
+      DockForeground::Other | DockForeground::None
+    )
   {
     return DockAction::Wait;
   }
@@ -158,8 +169,8 @@ pub fn prewarm_candidates(
   out
 }
 
-/// Usage fetch throttle: first fetch always due, then at most one per
-/// 4 minutes per account (periodic loop runs every 5).
+/// Usage report throttle: first report always accepted, then at most
+/// one per 4 minutes per account (extension reports every 5).
 pub fn usage_refresh_due(last_ms: Option<u64>, now_ms: u64) -> bool {
   match last_ms {
     None => true,
@@ -255,10 +266,7 @@ mod tests {
     assert_eq!(dock_tick_action(chrome_front), DockAction::Wait);
     // App foreground + visible at rect can still be behind the app in
     // z-order after a switch back, so raise it.
-    assert_eq!(
-      dock_tick_action(base()),
-      DockAction::Show { raise: true }
-    );
+    assert_eq!(dock_tick_action(base()), DockAction::Show { raise: true });
     let modal = DockTickInput {
       desired: false,
       ..base()
@@ -594,20 +602,11 @@ mod imp {
     ))
   }
 
-  pub fn move_window(
-    hwnd: Hwnd,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    show: bool,
-    raise: bool,
-  ) {
+  pub fn move_window(hwnd: Hwnd, x: i32, y: i32, width: i32, height: i32, show: bool, raise: bool) {
     if !is_window(hwnd) || width <= 1 || height <= 1 {
       return;
     }
-    if !raise && window_rect(hwnd) == Some((x, y, width, height)) && (!show || is_visible(hwnd))
-    {
+    if !raise && window_rect(hwnd) == Some((x, y, width, height)) && (!show || is_visible(hwnd)) {
       return;
     }
     if show && !is_visible(hwnd) {
