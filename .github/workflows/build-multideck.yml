@@ -1,0 +1,103 @@
+name: Build MultiDeck
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: npm ci
+      - run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multideck-windows
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      NDK_VERSION: 28.2.13676358
+      BUILD_TOOLS: 36.0.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: src-tauri/mobile-sing-box/go.sum
+      - name: Install Android SDK and NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: npm ci
+      - run: npm run tauri -- android init --ci --skip-targets-install
+      - name: Pin Android compileSdk/targetSdk to 36
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
+          txt = p.read_text(encoding="utf-8")
+          txt = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", txt)
+          txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 36", txt)
+          p.write_text(txt, encoding="utf-8")
+          PY
+      - name: Build debug APK (debug-signed, sideloadable)
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --debug --apk --ci; then
+              ok=1
+              break
+            fi
+            echo "Android debug APK build failed on attempt $attempt, retrying..." >&2
+            sleep 20
+          done
+          if [ "$ok" -ne 1 ]; then
+            exit 1
+          fi
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk "$RUNNER_TEMP/MultiDeck-Android.apk"
+      - name: Verify APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 23 --verbose "$RUNNER_TEMP/MultiDeck-Android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multideck-android
+          path: ${{ runner.temp }}/MultiDeck-Android.apk
+          if-no-files-found: error

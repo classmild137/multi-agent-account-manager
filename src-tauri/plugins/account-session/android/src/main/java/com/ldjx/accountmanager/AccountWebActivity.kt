@@ -104,6 +104,10 @@ class AccountWebActivity : AppCompatActivity() {
     private var pendingWebPermissionAllowedResources: Array<String>? = null
     private val uiHandler = Handler(Looper.getMainLooper())
     private var identityProbeRunnable: Runnable? = null
+    private var browserStuckRunnable: Runnable? = null
+    private var browserStuckChecks: Int = 0
+    private var browserStuckReloads: Int = 0
+    private var browserStuckDialogShown: Boolean = false
     private var probeAwaitingConfirm: Boolean = false
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val probeExecutor = Executors.newCachedThreadPool()
@@ -522,7 +526,7 @@ class AccountWebActivity : AppCompatActivity() {
                     };
                   }
                   const OrigWS = window.WebSocket;
-                  const skipWsHook = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
+                  const skipWsHook = ['muse.ai', 'metaaivm.com', 'ecto1usercontent.com', 'metaaiusercontent.com', 'hatch.ai', 'meta.ai', 'meta.com'].some((d) => initHost === d || initHost.endsWith('.' + d));
                   if (!skipWsHook && typeof OrigWS === 'function') {
                     window.WebSocket = new Proxy(OrigWS, {
                       construct(target, args, newTarget) {
@@ -1173,11 +1177,16 @@ class AccountWebActivity : AppCompatActivity() {
         }
         mainWebView?.onResume()
         popupWebView?.onResume()
-        if (mainInputEnabled) spec?.let(::startIdentityProbeLoop)
+        mainWebView?.resumeTimers()
+        if (mainInputEnabled) {
+            spec?.let(::startIdentityProbeLoop)
+            startBrowserStuckWatchdog()
+        }
     }
 
     override fun onPause() {
         stopIdentityProbeLoop()
+        stopBrowserStuckWatchdog()
         mainWebView?.onPause()
         popupWebView?.onPause()
         super.onPause()
@@ -1973,7 +1982,70 @@ class AccountWebActivity : AppCompatActivity() {
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
         mainInputEnabled = true
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) startIdentityProbeLoop(spec)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            startIdentityProbeLoop(spec)
+            startBrowserStuckWatchdog()
+        }
+    }
+
+    // Muse's built-in (cloud) browser viewer inside muse.ai can sit on
+    // "Connecting to browser" forever when its socket dies (network switch,
+    // parked WebView timers, proxy). Detect that stuck state and recover:
+    // one automatic reload, then a clear Reload/Wait dialog instead of an
+    // endless spinner.
+    private fun startBrowserStuckWatchdog() {
+        stopBrowserStuckWatchdog()
+        val runnable = object : Runnable {
+            override fun run() {
+                val wv = mainWebView
+                if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
+                wv.evaluateJavascript(
+                    "(function(){try{return (document.body&&document.body.innerText||'').indexOf('Connecting to browser')>=0;}catch(e){return false;}})()",
+                ) { result ->
+                    if (result == "true") {
+                        browserStuckChecks += 1
+                        if (browserStuckChecks >= 2) {
+                            browserStuckChecks = 0
+                            if (browserStuckReloads < 1) {
+                                browserStuckReloads += 1
+                                mainWebView?.reload()
+                            } else if (!browserStuckDialogShown) {
+                                browserStuckDialogShown = true
+                                AlertDialog.Builder(this@AccountWebActivity)
+                                    .setTitle(AccountSessionLanguage.text("浏览器连接卡住", "Browser connection stuck"))
+                                    .setMessage(
+                                        AccountSessionLanguage.text(
+                                            "Muse 内置浏览器一直停留在 Connecting to browser。重载页面通常可以恢复；如果反复出现，请检查网络/代理，或稍后再试。",
+                                            "Muse's built-in browser is stuck on \"Connecting to browser\". Reloading usually recovers it; if it keeps happening, check your network/proxy or try again later.",
+                                        ),
+                                    )
+                                    .setPositiveButton(AccountSessionLanguage.text("重载", "Reload")) { _, _ ->
+                                        browserStuckDialogShown = false
+                                        browserStuckReloads = 0
+                                        mainWebView?.reload()
+                                    }
+                                    .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
+                                        browserStuckDialogShown = false
+                                    }
+                                    .show()
+                            }
+                        }
+                    } else {
+                        browserStuckChecks = 0
+                        browserStuckReloads = 0
+                    }
+                }
+                uiHandler.postDelayed(this, 10000L)
+            }
+        }
+        browserStuckRunnable = runnable
+        uiHandler.postDelayed(runnable, 10000L)
+    }
+
+    private fun stopBrowserStuckWatchdog() {
+        browserStuckRunnable?.let { uiHandler.removeCallbacks(it) }
+        browserStuckRunnable = null
+        browserStuckChecks = 0
     }
 
     private fun stopIdentityProbeLoop() {
@@ -2204,6 +2276,8 @@ class AccountWebActivity : AppCompatActivity() {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                offscreenPreRaster = true
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
