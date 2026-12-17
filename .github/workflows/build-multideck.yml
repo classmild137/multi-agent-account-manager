@@ -62,7 +62,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
@@ -78,23 +78,25 @@ jobs:
           txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 36", txt)
           p.write_text(txt, encoding="utf-8")
           PY
-      - name: Build debug APK (debug-signed, sideloadable)
+      - name: Build release APK (arm64) and sign with debug key for sideload
         run: |
           ok=0
           for attempt in 1 2 3; do
-            if npm run tauri -- android build --debug --apk --ci; then
+            if npm run tauri -- android build --apk --target aarch64 --ci; then
               ok=1
               break
             fi
-            echo "Android debug APK build failed on attempt $attempt, retrying..." >&2
+            echo "Android APK build failed on attempt $attempt, retrying..." >&2
             sleep 20
           done
           if [ "$ok" -ne 1 ]; then
             exit 1
           fi
-          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk "$RUNNER_TEMP/MultiDeck-Android.apk"
-      - name: Verify APK signature
-        run: |
+          unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | head -n 1)
+          : "${unsigned:?Missing unsigned APK}"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign" -P 16 -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$RUNNER_TEMP/MultiDeck-Android.apk" "$RUNNER_TEMP/aligned.apk"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --verbose "$RUNNER_TEMP/MultiDeck-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
