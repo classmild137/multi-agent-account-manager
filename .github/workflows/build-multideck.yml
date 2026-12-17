@@ -78,7 +78,12 @@ jobs:
           txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 36", txt)
           p.write_text(txt, encoding="utf-8")
           PY
-      - name: Build release APK (arm64) and sign with debug key for sideload
+      - name: Build release APK (arm64) and sign with persistent MultiDeck release key
+        env:
+          MULTIDECK_KEYSTORE_BASE64: ${{ secrets.MULTIDECK_KEYSTORE_BASE64 }}
+          MULTIDECK_KEYSTORE_PASSWORD: ${{ secrets.MULTIDECK_KEYSTORE_PASSWORD }}
+          MULTIDECK_KEY_ALIAS: ${{ secrets.MULTIDECK_KEY_ALIAS }}
+          MULTIDECK_KEY_PASSWORD: ${{ secrets.MULTIDECK_KEY_PASSWORD }}
         run: |
           ok=0
           for attempt in 1 2 3; do
@@ -94,10 +99,15 @@ jobs:
           fi
           unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | head -n 1)
           : "${unsigned:?Missing unsigned APK}"
-          keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          : "${MULTIDECK_KEYSTORE_BASE64:?Missing MULTIDECK_KEYSTORE_BASE64 secret}"
+          : "${MULTIDECK_KEYSTORE_PASSWORD:?Missing MULTIDECK_KEYSTORE_PASSWORD secret}"
+          : "${MULTIDECK_KEY_ALIAS:?Missing MULTIDECK_KEY_ALIAS secret}"
+          : "${MULTIDECK_KEY_PASSWORD:?Missing MULTIDECK_KEY_PASSWORD secret}"
+          printf '%s' "$MULTIDECK_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/multideck.p12"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign" -P 16 -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$RUNNER_TEMP/MultiDeck-Android.apk" "$RUNNER_TEMP/aligned.apk"
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --verbose "$RUNNER_TEMP/MultiDeck-Android.apk"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/multideck.p12" --ks-type PKCS12 --ks-key-alias "$MULTIDECK_KEY_ALIAS" --ks-pass env:MULTIDECK_KEYSTORE_PASSWORD --key-pass env:MULTIDECK_KEY_PASSWORD --v2-signing-enabled true --v3-signing-enabled true --out "$RUNNER_TEMP/MultiDeck-Android.apk" "$RUNNER_TEMP/aligned.apk"
+          rm -f "$RUNNER_TEMP/multideck.p12"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --verbose --print-certs "$RUNNER_TEMP/MultiDeck-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: multideck-android
