@@ -95,7 +95,7 @@ jobs:
           cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk "$RUNNER_TEMP/MultiDeck-Android.apk"
       - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 23 --verbose "$RUNNER_TEMP/MultiDeck-Android.apk"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 24 --verbose "$RUNNER_TEMP/MultiDeck-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: multideck-android
