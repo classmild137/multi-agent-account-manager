@@ -2,8 +2,12 @@ package com.ldjx.accountmanager
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
@@ -108,6 +112,9 @@ class AccountWebActivity : AppCompatActivity() {
     private var browserStuckChecks: Int = 0
     private var browserStuckReloads: Int = 0
     private var browserStuckDialogShown: Boolean = false
+    private var rendererGoneRecoveries: Int = 0
+    private var useSoftwareLayer: Boolean = false
+    private var lastBrowserDiag: String = "none"
     private var probeAwaitingConfirm: Boolean = false
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val probeExecutor = Executors.newCachedThreadPool()
@@ -1745,15 +1752,25 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     if (view === mainWebView && currentSpec === spec) {
-                        AccountSessionCoordinator.emitSessionFailed(
-                            spec.switchSeq,
-                            spec.viewInstanceId,
-                            AccountSessionLanguage.text(
-                                "账号页面已被系统回收，请重新打开",
-                                "Account page was reclaimed by the system. Please reopen.",
-                            ),
+                        // Renderer crash/OOM (heavy VNC canvas viewer) used to
+                        // close the activity -> user bounced back to chat.
+                        // Recover in place: free parked pages, switch to
+                        // software layer, recreate the WebView once/twice.
+                        lastBrowserDiag = browserDiag(
+                            "rendererGone didCrash=${detail.didCrash()} " +
+                                "priority=${detail.rendererPriorityAtExit()} url=${view.url}",
                         )
-                        closeAndFinishFromManager()
+                        RecentAccountPages.discardAll()
+                        useSoftwareLayer = true
+                        mainWebContainer.removeView(view)
+                        mainWebView = null
+                        runCatching { view.destroy() }
+                        if (rendererGoneRecoveries < 2 && !isFinishing && !isDestroyed) {
+                            rendererGoneRecoveries += 1
+                            uiHandler.post { if (!isFinishing && !isDestroyed) bindSessionSpec(spec) }
+                        } else {
+                            showBrowserLoadErrorDialog(spec, lastBrowserDiag)
+                        }
                     }
                     return true
                 }
@@ -2141,8 +2158,32 @@ class AccountWebActivity : AppCompatActivity() {
                 browserLoadErrorDialogShown = false
                 closeAndFinishFromManager()
             }
+            .setNeutralButton("Copy diag") { _, _ ->
+                browserLoadErrorDialogShown = false
+                copyDiag()
+            }
             .setOnCancelListener { browserLoadErrorDialogShown = false }
             .show()
+    }
+
+    private fun browserDiag(event: String): String {
+        val mi = ActivityManager.MemoryInfo()
+        runCatching { getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi) }
+        val wvPkg = runCatching { WebViewCompat.getCurrentWebViewPackage(this) }.getOrNull()
+        val diag = "diag: $event | webview=${wvPkg?.packageName} ${wvPkg?.versionName} " +
+            "android=${Build.VERSION.SDK_INT} availMemMB=${mi.availMem / 1048576} " +
+            "lowMem=${mi.lowMemory} thresholdMB=${mi.threshold / 1048576} " +
+            "rendererRecoveries=$rendererGoneRecoveries stuckReloads=$browserStuckReloads " +
+            "softwareLayer=$useSoftwareLayer url=${mainWebView?.url}"
+        lastBrowserDiag = diag
+        return diag
+    }
+
+    private fun copyDiag() {
+        runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("MultiDeck diag", lastBrowserDiag))
+        }
     }
 
     private fun startBrowserStuckWatchdog() {
@@ -2152,7 +2193,7 @@ class AccountWebActivity : AppCompatActivity() {
                 val wv = mainWebView
                 if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
                 wv.evaluateJavascript(
-                    "(function(){try{var t=(document.body&&document.body.innerText||'');return (t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0);}catch(e){return false;}})()",
+                    "(function(){try{var t=(document.body&&document.body.innerText||'');return (t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);}catch(e){return false;}})()",
                 ) { result ->
                     if (result == "true") {
                         browserStuckChecks += 1
@@ -2168,7 +2209,7 @@ class AccountWebActivity : AppCompatActivity() {
                                     .setMessage(
                                         AccountSessionLanguage.text(
                                             "Muse 内置浏览器一直停留在 Connecting to browser。重载页面通常可以恢复；如果反复出现，请检查网络/代理，或稍后再试。",
-                                            "Muse's built-in browser is stuck on \"Connecting to browser\". Reloading usually recovers it; if it keeps happening, check your network/proxy or try again later.",
+                                            "Muse's built-in browser preview is stuck. Reloading usually recovers it; if it keeps happening, check your network/proxy or try again later.\n\n" + browserDiag("watchdog stuck"),
                                         ),
                                     )
                                     .setPositiveButton(AccountSessionLanguage.text("重载", "Reload")) { _, _ ->
@@ -2178,6 +2219,10 @@ class AccountWebActivity : AppCompatActivity() {
                                     }
                                     .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
                                         browserStuckDialogShown = false
+                                    }
+                                    .setNeutralButton("Copy diag") { _, _ ->
+                                        browserStuckDialogShown = false
+                                        copyDiag()
                                     }
                                     .show()
                             }
@@ -2285,7 +2330,7 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                     }
                 }
-                uiHandler.postDelayed(this, 4500L)
+                uiHandler.postDelayed(this, 9000L)
             }
         }
         identityProbeRunnable = task
@@ -2435,7 +2480,7 @@ class AccountWebActivity : AppCompatActivity() {
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
-                offscreenPreRaster = true
+                offscreenPreRaster = false
                 textZoom = 100
                 loadsImagesAutomatically = true
                 blockNetworkImage = false
@@ -2480,8 +2525,11 @@ class AccountWebActivity : AppCompatActivity() {
                 }
             }
         }
-        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        wv.setLayerType(if (useSoftwareLayer && !isPopup) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
         wv.setInitialScale(0)
+        if (!isPopup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
+        }
         wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
         if (!isPopup) {
             wv.addJavascriptInterface(desktopBridge, "__diehaoDesktop")

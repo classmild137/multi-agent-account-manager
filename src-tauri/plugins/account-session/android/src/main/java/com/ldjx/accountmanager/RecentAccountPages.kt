@@ -18,7 +18,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
 
 internal object RecentAccountPages : ComponentCallbacks2 {
-    private const val MAX_ACCOUNT_PAGES = 2
+    private const val MAX_ACCOUNT_PAGES = 1
     private const val IDLE_TIMEOUT_MS = 120_000L
     private data class Entry(val view: WebView, val expiresAt: Long)
 
