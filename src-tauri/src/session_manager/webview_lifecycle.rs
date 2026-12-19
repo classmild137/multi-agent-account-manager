@@ -655,7 +655,7 @@ impl SessionManager {
                 mgr.apply_logged_out_state(&app_handle, key.clone(), vid).await;
                 if probe.stale_session && was_auth && probe.typed.is_empty() {
                   if key.provider_id.is_muse() {
-                    if let Ok(u) = Url::parse("https://muse.ai/api/logout") {
+                    if let Ok(u) = Url::parse("https://muse.ai/") {
                       let _ = wv.navigate(u);
                     }
                   } else if key.provider_id.is_hark() {
@@ -1641,6 +1641,7 @@ impl SessionManager {
       .collect();
     let external_links_script = format!(
       r#"(() => {{
+        if (window !== window.top) return;
         const allowed = {};
         const shims = {};
         const matches = (host, domain) => host === domain || host.endsWith('.' + domain);
@@ -4583,7 +4584,7 @@ impl SessionManager {
             {
               stale_session_reset_done = true;
               if key.provider_id.is_muse() {
-                if let Ok(u) = Url::parse("https://muse.ai/api/logout") {
+                if let Ok(u) = Url::parse("https://muse.ai/") {
                   let _ = main_wv.navigate(u);
                 }
               } else if key.provider_id.is_hark() {
