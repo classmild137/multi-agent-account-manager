@@ -72,7 +72,7 @@ jobs:
           MULTIDECK_KEY_PASSWORD: ${{ secrets.MULTIDECK_KEY_PASSWORD }}
         run: |
           ok=0
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             if npm run tauri -- android build --apk --target aarch64 --ci; then
               ok=1
               break
