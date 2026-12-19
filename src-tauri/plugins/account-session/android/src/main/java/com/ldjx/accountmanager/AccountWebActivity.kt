@@ -2436,7 +2436,6 @@ class AccountWebActivity : AppCompatActivity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
                 offscreenPreRaster = true
-                setInitialScale(0)
                 textZoom = 100
                 loadsImagesAutomatically = true
                 blockNetworkImage = false
@@ -2482,6 +2481,7 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        wv.setInitialScale(0)
         wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
         if (!isPopup) {
             wv.addJavascriptInterface(desktopBridge, "__diehaoDesktop")
