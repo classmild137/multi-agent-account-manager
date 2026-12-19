@@ -142,3 +142,18 @@ print("settings.gradle:\n", settings.read_text())
 print("app/build.gradle.kts:\n", app_gradle.read_text())
 print("AndroidManifest.xml:\n", manifest.read_text())
 print("MainActivity.kt:\n", main.read_text())
+
+# dedupe uses-permission in Bcore manifest (upstream duplicates -> merger error)
+bm = gen / "Bcore/src/main/AndroidManifest.xml"
+if bm.exists():
+    txt = bm.read_text()
+    seen = set()
+    def _keep(m):
+        name = m.group(1)
+        if name in seen:
+            return ""
+        seen.add(name)
+        return m.group(0)
+    txt2 = re.sub(r'<uses-permission[^>]*android:name="([^"]+)"[^>]*/>', _keep, txt)
+    bm.write_text(txt2)
+    print("patched:", bm, "perms kept", len(seen))
