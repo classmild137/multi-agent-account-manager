@@ -1578,6 +1578,7 @@ class AccountWebActivity : AppCompatActivity() {
                     if (view === mainWebView && currentSpec === spec && request.isForMainFrame) {
                         mainLoadFailed = true
                         committedAuthority = null
+                        showBrowserLoadErrorDialog(spec, error.description?.toString() ?: "error ${error.errorCode}")
                     }
                 }
 
@@ -1611,18 +1612,18 @@ class AccountWebActivity : AppCompatActivity() {
                         LegacyCookieVault.activeUuid(applicationContext) == spec.uuid
                     }
                     val uri = Uri.parse(url)
-                    if (!boundOk ||
-                        !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
+                    val host = (uri.host ?: "").lowercase()
+                    val isAuthHost = host == "accounts.google.com" || host.endsWith(".google.com") ||
+                        host == "login.microsoftonline.com" || host.endsWith(".facebook.com")
+                    if (!isAuthHost && (!boundOk ||
+                        !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts))
                     ) {
-                        AccountSessionCoordinator.emitSessionFailed(
-                            spec.switchSeq,
-                            spec.viewInstanceId,
-                            AccountSessionLanguage.text(
-                                "顶层页面来源或资料归属核验未通过，已回退管理页",
-                                "Top-level page origin or profile ownership check failed",
-                            ),
+                        // Was: silent closeAndFinish -> user saw "browser cannot
+                        // open" with no reason. Show error + retry instead.
+                        showBrowserLoadErrorDialog(
+                            spec,
+                            "Page check failed: host=$host profileBound=$boundOk",
                         )
-                        closeAndFinishFromManager()
                         return
                     }
 
@@ -2019,6 +2020,32 @@ class AccountWebActivity : AppCompatActivity() {
     // parked WebView timers, proxy). Detect that stuck state and recover:
     // one automatic reload, then a clear Reload/Wait dialog instead of an
     // endless spinner.
+    private var browserLoadErrorDialogShown = false
+
+    private fun showBrowserLoadErrorDialog(spec: AndroidAccountSessionSpec, detail: String) {
+        if (browserLoadErrorDialogShown || isFinishing || isDestroyed) return
+        if (lifecycle.currentState != Lifecycle.State.RESUMED) return
+        browserLoadErrorDialogShown = true
+        AlertDialog.Builder(this)
+            .setTitle(AccountSessionLanguage.text("页面打开失败", "Page failed to open"))
+            .setMessage(
+                AccountSessionLanguage.text(
+                    "内置浏览器没能打开该账号页面。点重试重新加载；反复失败请检查网络/代理。\n\n$detail",
+                    "The in-app browser could not open this account page. Tap Retry to reload; if it keeps failing, check network/proxy.\n\n$detail",
+                ),
+            )
+            .setPositiveButton(AccountSessionLanguage.text("重试", "Retry")) { _, _ ->
+                browserLoadErrorDialogShown = false
+                mainWebView?.loadUrl(spec.entryUrl)
+            }
+            .setNegativeButton(AccountSessionLanguage.text("关闭", "Close")) { _, _ ->
+                browserLoadErrorDialogShown = false
+                closeAndFinishFromManager()
+            }
+            .setOnCancelListener { browserLoadErrorDialogShown = false }
+            .show()
+    }
+
     private fun startBrowserStuckWatchdog() {
         stopBrowserStuckWatchdog()
         val runnable = object : Runnable {

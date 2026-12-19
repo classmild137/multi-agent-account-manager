@@ -4890,6 +4890,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn" style="background:#2563eb;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Muse Resmi</button>` : ""}
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
@@ -18517,7 +18518,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLElement>("[data-select-group-id]").forEach((row) => {
     row.addEventListener("click", async (ev) => {
       if (
-        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id]") ||
+        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id], [data-cloneroom-uuid]") ||
         Date.now() < suppressMobileRowClickUntilMs
       ) {
         return;
