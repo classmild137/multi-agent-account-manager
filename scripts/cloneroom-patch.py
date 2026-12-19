@@ -144,7 +144,7 @@ print("AndroidManifest.xml:\n", manifest.read_text())
 print("MainActivity.kt:\n", main.read_text())
 
 # dedupe uses-permission in Bcore manifest (upstream duplicates -> merger error)
-bm = gen / "Bcore/src/main/AndroidManifest.xml"
+bm = GEN / "Bcore/src/main/AndroidManifest.xml"
 if bm.exists():
     txt = bm.read_text()
     seen = set()
