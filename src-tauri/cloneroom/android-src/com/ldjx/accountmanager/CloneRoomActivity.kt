@@ -1,0 +1,237 @@
+package com.ldjx.accountmanager
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.File
+import top.niunaijun.blackbox.BlackBoxCore
+
+/**
+ * One room per MultiDeck account: the official Muse app (com.facebook.aura)
+ * installed into a NewBlackbox container user keyed by the account uuid, so
+ * each account keeps its own isolated Muse login/data, like Chrome profiles.
+ * The Muse APK is never bundled; the user imports it once from storage and
+ * MultiDeck keeps a private copy for installing into each room on demand.
+ */
+class CloneRoomActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var actionButton: Button
+    private var accountUuid: String = ""
+    private var accountLabel: String = ""
+    private var roomUserId: Int = -1
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        accountUuid = intent.getStringExtra(EXTRA_UUID).orEmpty()
+        accountLabel = intent.getStringExtra(EXTRA_LABEL).orEmpty()
+        if (intent.getStringExtra(EXTRA_ACTION) == ACTION_DELETE) {
+            deleteRoom()
+            finish()
+            return
+        }
+        val pad = (24 * resources.displayMetrics.density).toInt()
+        status = TextView(this).apply {
+            textSize = 16f
+            setPadding(pad, pad, pad, pad)
+        }
+        actionButton = Button(this).apply { textSize = 16f }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad, pad, pad, pad)
+            addView(status)
+            addView(actionButton)
+        }
+        setContentView(root)
+        prepareRoom()
+    }
+
+    private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
+
+    private fun museApkFile(): File = File(filesDir, "cloneroom/muse.apk")
+
+    /** Allocate (or reuse) the container user for this account uuid. */
+    private fun roomForAccount(): Int {
+        val p = prefs()
+        val existing = p.getInt("room_$accountUuid", -1)
+        if (existing >= 0) return existing
+        val next = p.getInt("next_room", 1)
+        p.edit().putInt("room_$accountUuid", next).putInt("next_room", next + 1).apply()
+        return next
+    }
+
+    private fun setState(text: String, button: String?, onClick: (() -> Unit)?) {
+        runOnUiThread {
+            status.text = text
+            if (button == null || onClick == null) {
+                actionButton.visibility = Button.GONE
+            } else {
+                actionButton.visibility = Button.VISIBLE
+                actionButton.text = button
+                actionButton.setOnClickListener { onClick() }
+            }
+        }
+    }
+
+    private fun prepareRoom() {
+        if (accountUuid.isEmpty()) {
+            setState("CloneRoom: missing account id.", null, null)
+            return
+        }
+        roomUserId = roomForAccount()
+        val title = if (accountLabel.isNotEmpty()) accountLabel else accountUuid.take(8)
+        setState("Muse Resmi — $title\nRoom #$roomUserId: menyiapkan…", null, null)
+        Thread {
+            try {
+                val core = BlackBoxCore.get()
+                core.createUser(roomUserId)
+                if (core.isInstalled(MUSE_PACKAGE, roomUserId)) {
+                    launchMuse(title)
+                    return@Thread
+                }
+                val apk = museApkFile()
+                if (!apk.exists() || apk.length() == 0L) {
+                    setState(
+                        "Muse Resmi — $title\nRoom #$roomUserId siap, tapi APK Muse resmi belum diimpor.\n" +
+                            "Pilih file Muse.apk sekali saja; MultiDeck menyimpannya untuk semua room akun.",
+                        "Import Muse.apk"
+                    ) { pickApk() }
+                    return@Thread
+                }
+                installAndLaunch(title, apk)
+            } catch (t: Throwable) {
+                Log.e(TAG, "prepareRoom failed", t)
+                setState("CloneRoom gagal menyiapkan room: ${t.message}", "Coba lagi") { prepareRoom() }
+            }
+        }.start()
+    }
+
+    private fun installAndLaunch(title: String, apk: File) {
+        setState("Muse Resmi — $title\nMenginstall Muse resmi ke room #$roomUserId… (sekali per akun)", null, null)
+        Thread {
+            try {
+                val core = BlackBoxCore.get()
+                // Muse needs Google services (FCM etc.); best-effort GMS in-room.
+                try {
+                    if (core.isSupportGms && !core.isInstallGms(roomUserId)) {
+                        val gms = core.installGms(roomUserId)
+                        Log.i(TAG, "installGms success=${gms.success} msg=${gms.msg}")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "installGms failed (continuing)", t)
+                }
+                val result = core.installPackageAsUser(apk, roomUserId)
+                if (result.success) {
+                    launchMuse(title)
+                } else {
+                    setState(
+                        "Install Muse ke room gagal: ${result.msg}\n" +
+                            "APK mungkin tidak cocok dengan container. Coba import ulang Muse.apk yang lain.",
+                        "Import Muse.apk lain"
+                    ) { pickApk() }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "install failed", t)
+                setState("Install Muse ke room gagal: ${t.message}", "Coba lagi") { prepareRoom() }
+            }
+        }.start()
+    }
+
+    private fun launchMuse(title: String) {
+        setState("Muse Resmi — $title\nMembuka Muse resmi di room #$roomUserId…", null, null)
+        Thread {
+            val ok = try {
+                BlackBoxCore.get().launchApk(MUSE_PACKAGE, roomUserId)
+            } catch (t: Throwable) {
+                Log.e(TAG, "launch failed", t)
+                false
+            }
+            if (ok) {
+                runOnUiThread { finish() }
+            } else {
+                setState(
+                    "Muse resmi gagal dibuka di room #$roomUserId.\n" +
+                        "Kemungkinan aplikasi Meta menolak jalan di container. " +
+                        "Akun ini tetap bisa dipakai lewat tampilan web MultiDeck.",
+                    "Coba buka lagi"
+                ) { launchMuse(title) }
+            }
+        }.start()
+    }
+
+    private fun pickApk() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/vnd.android.package-archive"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_PICK_APK)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_APK) return
+        val uri: Uri? = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            setState("Import dibatalkan. Room belum punya Muse resmi.", "Import Muse.apk") { pickApk() }
+            return
+        }
+        setState("Menyalin Muse.apk ke MultiDeck…", null, null)
+        Thread {
+            try {
+                val dest = museApkFile()
+                dest.parentFile?.mkdirs()
+                contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("cannot open selected file")
+                val info = packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
+                if (info == null || info.packageName != MUSE_PACKAGE) {
+                    dest.delete()
+                    setState(
+                        "File itu bukan APK Muse resmi (package ${info?.packageName ?: "?"}). " +
+                            "Pilih Muse.apk yang benar.",
+                        "Import Muse.apk"
+                    ) { pickApk() }
+                    return@Thread
+                }
+                prepareRoom()
+            } catch (t: Throwable) {
+                Log.e(TAG, "import failed", t)
+                setState("Import Muse.apk gagal: ${t.message}", "Import Muse.apk") { pickApk() }
+            }
+        }.start()
+    }
+
+    private fun deleteRoom() {
+        if (accountUuid.isEmpty()) return
+        val room = prefs().getInt("room_$accountUuid", -1)
+        if (room < 0) return
+        Thread {
+            try {
+                BlackBoxCore.get().uninstallPackageAsUser(MUSE_PACKAGE, room)
+                BlackBoxCore.get().deleteUser(room)
+            } catch (t: Throwable) {
+                Log.w(TAG, "deleteRoom failed", t)
+            }
+            prefs().edit().remove("room_$accountUuid").apply()
+        }.start()
+    }
+
+    companion object {
+        private const val TAG = "CloneRoom"
+        private const val PREFS = "cloneroom_rooms"
+        private const val MUSE_PACKAGE = "com.facebook.aura"
+        private const val REQ_PICK_APK = 7101
+        const val EXTRA_UUID = "cloneroom_uuid"
+        const val EXTRA_LABEL = "cloneroom_label"
+        const val EXTRA_ACTION = "cloneroom_action"
+        const val ACTION_DELETE = "delete"
+    }
+}

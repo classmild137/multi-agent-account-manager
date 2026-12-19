@@ -85,6 +85,13 @@ class UiLanguageArgs {
 }
 
 @InvokeArg
+class CloneRoomArgs {
+    var uuid: String = ""
+    var label: String = ""
+    var action: String = "open"
+}
+
+@InvokeArg
 class SubscribeEventsArgs {
     lateinit var channel: Channel
 }
@@ -256,6 +263,25 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun setUiLanguage(invoke: Invoke) {
         AccountSessionLanguage.setEnglish(activity, invoke.parseArgs(UiLanguageArgs::class.java).english)
         invoke.resolve(JSObject())
+    }
+
+    @Command
+    fun openCloneRoom(invoke: Invoke) {
+        // CloneRoomActivity lives in the experimental CloneRoom build only;
+        // start it by class name so the stable build compiles without it.
+        try {
+            val args = invoke.parseArgs(CloneRoomArgs::class.java)
+            val intent = Intent().apply {
+                setClassName(activity.packageName, "com.ldjx.accountmanager.CloneRoomActivity")
+                putExtra("cloneroom_uuid", args.uuid)
+                putExtra("cloneroom_label", args.label)
+                putExtra("cloneroom_action", args.action)
+            }
+            activity.startActivity(intent)
+            invoke.resolve(JSObject())
+        } catch (t: Throwable) {
+            invoke.reject("CloneRoom tidak tersedia di build ini: ${t.message}")
+        }
     }
 
     @Command

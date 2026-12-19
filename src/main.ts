@@ -12160,6 +12160,9 @@ function renderAccountRowHtml(
           ${state.platform === "windows" && acc.providerId === "muse" && !isMobile ? `
             <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-usage-uuid="${escapeHtml(acc.uuid)}" title="Refresh usage (opens/focuses this account's Muse tab)" aria-label="Refresh usage" type="button">${ICON_REFRESH}</button>
           ` : ""}
+          ${state.platform === "android" && acc.providerId === "muse" ? `
+            <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" aria-label="Muse Resmi" type="button">${ICON_BOLT}</button>
+          ` : ""}
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-inline-rename-uuid="${escapeHtml(acc.uuid)}" title="Rename account" aria-label="Rename account" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("从本机移除")}" type="button">${ICON_TRASH}</button>
@@ -23274,6 +23277,26 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (uuid) startInlineRename(resolveElementProviderId(row, provider.id), uuid);
     });
   });
+  document.querySelectorAll<HTMLElement>("[data-cloneroom-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.cloneroomUuid;
+      if (!uuid) return;
+      try {
+        await invoke("open_clone_room", {
+          uuid,
+          label: btn.dataset.cloneroomLabel || uuid,
+          action: "open",
+        });
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          render();
+        }
+      }
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-refresh-usage-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();

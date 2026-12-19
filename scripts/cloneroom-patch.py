@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Patch the Tauri-generated Android project for the experimental CloneRoom
+build: vendor NewBlackbox Bcore, lower host targetSdk to 28 (container
+requirement), custom Application + CloneRoomActivity, MainActivity hooks.
+Run after `tauri android init`. Stable builds never run this."""
+import pathlib
+import re
+import shutil
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GEN = ROOT / "src-tauri/gen/android"
+VENDOR = ROOT / "src-tauri/cloneroom/vendor"
+SRC = ROOT / "src-tauri/cloneroom/android-src"
+
+if not GEN.exists():
+    sys.exit("gen/android missing; run tauri android init first")
+
+# 1. Vendor modules into the generated project.
+for mod in ("Bcore", "black-reflection", "compiler"):
+    dst = GEN / mod
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(VENDOR / mod, dst)
+
+# 2. settings.gradle: jitpack repo + module includes.
+settings = GEN / "settings.gradle"
+txt = settings.read_text()
+if "jitpack" not in txt:
+    txt = txt.replace(
+        "repositories {",
+        'repositories {\n        maven { url "https://www.jitpack.io" }',
+        1,
+    )
+for mod in ("Bcore", "black-reflection", "compiler"):
+    if f"':{mod}'" not in txt and f'":{mod}"' not in txt:
+        txt += f"\ninclude ':{mod}'\n"
+settings.write_text(txt)
+
+# 3. Root build.gradle.kts: ext values Bcore expects.
+root_gradle = GEN / "build.gradle.kts"
+txt = root_gradle.read_text()
+if "compileSdkVersion" not in txt:
+    txt += (
+        "\nextra[\"compileSdkVersion\"] = 35\n"
+        "extra[\"targetSdkVersion\"] = 28\n"
+        "extra[\"minSdk\"] = 24\n"
+    )
+    root_gradle.write_text(txt)
+
+# 4. app/build.gradle.kts: targetSdk 28 + Bcore dependency + legacy jni packaging.
+app_gradle = GEN / "app/build.gradle.kts"
+txt = app_gradle.read_text()
+txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 28", txt)
+txt = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 35", txt)
+if 'project(":Bcore")' not in txt:
+    txt = txt.replace(
+        "dependencies {",
+        'dependencies {\n    implementation(project(":Bcore"))',
+        1,
+    )
+app_gradle.write_text(txt)
+
+# 5. Copy CloneRoom Kotlin sources into the app module.
+app_java = GEN / "app/src/main/java"
+for kt in SRC.rglob("*.kt"):
+    dst = app_java / kt.relative_to(SRC)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(kt, dst)
+
+# 6. AndroidManifest: custom Application, CloneRoomActivity, QUERY_ALL_PACKAGES.
+manifest = GEN / "app/src/main/AndroidManifest.xml"
+txt = manifest.read_text()
+if "CloneRoomApplication" not in txt:
+    txt = re.sub(
+        r"(<application\b)",
+        r'\1 android:name="com.ldjx.accountmanager.CloneRoomApplication"',
+        txt,
+        count=1,
+    )
+if "CloneRoomActivity" not in txt:
+    txt = txt.replace(
+        "</application>",
+        '        <activity android:name="com.ldjx.accountmanager.CloneRoomActivity"'
+        ' android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar" />\n'
+        "    </application>",
+        1,
+    )
+if "QUERY_ALL_PACKAGES" not in txt:
+    txt = txt.replace(
+        "<application",
+        '    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />\n    <application',
+        1,
+    )
+manifest.write_text(txt)
+
+# 7. MainActivity hooks (onBefore/onAfterMainActivityOnCreate).
+mains = list(app_java.rglob("MainActivity.kt"))
+if not mains:
+    sys.exit("MainActivity.kt not found in generated project")
+main = mains[0]
+txt = main.read_text()
+if "BlackBoxCore" not in txt:
+    if "import " in txt:
+        txt = txt.replace(
+            "import ", "import top.niunaijun.blackbox.BlackBoxCore\nimport ", 1
+        )
+    # Insert hooks around super.onCreate(...) if present, else at onCreate start.
+    m = re.search(r"(override fun onCreate\([^)]*\) \{)", txt)
+    if m:
+        txt = (
+            txt[: m.end()]
+            + "\n        try { BlackBoxCore.get().onBeforeMainActivityOnCreate(this) } catch (t: Throwable) {}"
+            + txt[m.end():]
+        )
+        m2 = re.search(r"(super\.onCreate\([^)]*\))", txt)
+        if m2:
+            txt = (
+                txt[: m2.end()]
+                + "\n        try { BlackBoxCore.get().onAfterMainActivityOnCreate(this) } catch (t: Throwable) {}"
+                + txt[m2.end():]
+            )
+    main.write_text(txt)
+
+print("cloneroom patch applied")
+print("settings.gradle:\n", settings.read_text())
+print("app/build.gradle.kts:\n", app_gradle.read_text())
+print("AndroidManifest.xml:\n", manifest.read_text())
+print("MainActivity.kt:\n", main.read_text())

@@ -3194,6 +3194,32 @@ async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
   updater::open_external_url(&app, &url).await
 }
 
+/// Experimental Android CloneRoom: open the official Muse app inside the
+/// per-account container room (like a Chrome profile per account).
+#[tauri::command]
+async fn open_clone_room(
+  app: AppHandle,
+  uuid: String,
+  label: String,
+  action: Option<String>,
+) -> Result<(), String> {
+  #[cfg(target_os = "android")]
+  {
+    crate::platform::mobile::open_clone_room(
+      &app,
+      &uuid,
+      &label,
+      action.as_deref().unwrap_or("open"),
+    )
+    .await
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = (app, uuid, label, action);
+    Err("CloneRoom hanya tersedia di Android".to_string())
+  }
+}
+
 #[tauri::command]
 async fn get_community_qr(force: Option<bool>) -> Result<updater::CommunityQrInfo, String> {
   updater::fetch_community_qr(force.unwrap_or(false)).await
@@ -3723,6 +3749,7 @@ pub fn run() {
       get_special_thanks,
       window_control,
       open_external_url,
+      open_clone_room,
       export_sync_bundle,
       import_sync_bundle,
       start_lan_sync_share,

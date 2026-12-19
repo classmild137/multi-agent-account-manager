@@ -158,6 +158,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 }
 
 #[cfg(mobile)]
+pub async fn open_clone_room(app: &AppHandle, uuid: &str, label: &str, action: &str) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "openCloneRoom",
+      serde_json::json!({ "uuid": uuid, "label": label, "action": action }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(mobile)]
 pub async fn subscribe_events(
   app: &AppHandle,
   channel: Channel<serde_json::Value>,
