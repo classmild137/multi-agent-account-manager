@@ -26,11 +26,19 @@ for mod in ("Bcore", "black-reflection", "compiler"):
 # 2. settings.gradle: jitpack repo + module includes.
 settings = GEN / "settings.gradle"
 txt = settings.read_text()
-if "jitpack" not in txt:
-    txt += (
-        "\ndependencyResolutionManagement { repositories {"
-        " maven { url 'https://www.jitpack.io' } } }\n"
-    )
+# jitpack (FreeReflection) must go into tauri.settings.gradle repositories,
+# which is where dependencyResolutionManagement is defined.
+tauri_settings = GEN / "tauri.settings.gradle"
+if tauri_settings.exists():
+    ts = tauri_settings.read_text()
+    if "jitpack" not in ts:
+        ts = ts.replace(
+            "repositories {",
+            "repositories {\n        maven { url 'https://www.jitpack.io' }",
+            1,
+        )
+        tauri_settings.write_text(ts)
+    print("tauri.settings.gradle:\n", tauri_settings.read_text())
 for mod in ("Bcore", "black-reflection", "compiler"):
     if f"':{mod}'" not in txt and f'":{mod}"' not in txt:
         txt += f"\ninclude ':{mod}'\n"
