@@ -27,10 +27,9 @@ for mod in ("Bcore", "black-reflection", "compiler"):
 settings = GEN / "settings.gradle"
 txt = settings.read_text()
 if "jitpack" not in txt:
-    txt = txt.replace(
-        "repositories {",
-        'repositories {\n        maven { url "https://www.jitpack.io" }',
-        1,
+    txt += (
+        "\ndependencyResolutionManagement { repositories {"
+        " maven { url 'https://www.jitpack.io' } } }\n"
     )
 for mod in ("Bcore", "black-reflection", "compiler"):
     if f"':{mod}'" not in txt and f'":{mod}"' not in txt:
