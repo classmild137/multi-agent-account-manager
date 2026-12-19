@@ -129,6 +129,12 @@ if "BlackBoxCore" not in txt:
             )
     main.write_text(txt)
 
+# Bcore Groovy closures are not configuration-cache compatible.
+gp = GEN / "gradle.properties"
+gtxt = gp.read_text() if gp.exists() else ""
+if "configuration-cache" not in gtxt:
+    gp.write_text(gtxt + "\norg.gradle.configuration-cache=false\n")
+
 print("cloneroom patch applied")
 print("settings.gradle:\n", settings.read_text())
 print("app/build.gradle.kts:\n", app_gradle.read_text())
