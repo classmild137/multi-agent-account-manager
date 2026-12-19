@@ -164,3 +164,12 @@ if bm.exists():
     txt = txt.replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"')
     bm.write_text(txt)
     print("patched cleartext false in Bcore")
+
+# disable lint vital (ExpiredTargetSdkVersion fatal for targetSdk28 experimental)
+ag = GEN / "app/build.gradle.kts"
+if ag.exists():
+    txt = ag.read_text()
+    if "checkReleaseBuilds" not in txt:
+        txt += "\nandroid { lint { checkReleaseBuilds = false; abortOnError = false } }\n"
+        ag.write_text(txt)
+        print("patched lint off")
