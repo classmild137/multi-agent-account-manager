@@ -115,6 +115,8 @@ class AccountWebActivity : AppCompatActivity() {
     private var rendererGoneRecoveries: Int = 0
     private var useSoftwareLayer: Boolean = false
     private var lastBrowserDiag: String = "none"
+    private var viewerDiagText: String = "none"
+    private var consoleDiagText: String = "none"
     private var probeAwaitingConfirm: Boolean = false
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val probeExecutor = Executors.newCachedThreadPool()
@@ -483,7 +485,8 @@ class AccountWebActivity : AppCompatActivity() {
                     }
                   }
                 };
-                if (isPrimaryHost) {
+                const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
+                if (isPrimaryHost && !isMuseHost) {
                   const origFetch = window.fetch;
                   if (typeof origFetch === 'function') {
                     window.__maamOrigFetch = origFetch;
@@ -546,6 +549,39 @@ class AccountWebActivity : AppCompatActivity() {
                     });
                   }
                 }
+              } catch (_) {}
+            })();
+        """
+
+        // Observe-only diagnostics for Muse cloud-browser viewer: records
+        // websocket host + open/error/close code and console errors.
+        // Never records URL query/path tokens or message payloads.
+        private const val VIEWER_DIAG_SCRIPT = """
+            (() => {
+              try {
+                if (window.__maamViewerDiagInstalled) return;
+                window.__maamViewerDiagInstalled = true;
+                const log = window.__maamViewerDiag = [];
+                const push = (s) => { try { log.push(String(s).slice(0, 160)); if (log.length > 40) log.shift(); } catch (_) {} };
+                const hostOf = (u) => { try { return new URL(String(u), location.href).hostname; } catch (_) { return '?'; } };
+                const OrigWS = window.WebSocket;
+                if (typeof OrigWS === 'function') {
+                  class DiagWS extends OrigWS {
+                    constructor(url, protocols) {
+                      super(url, protocols);
+                      const h = hostOf(url);
+                      push('ws-new ' + h);
+                      this.addEventListener('open', () => push('ws-open ' + h));
+                      this.addEventListener('error', () => push('ws-error ' + h + ' rs=' + this.readyState));
+                      this.addEventListener('close', (e) => push('ws-close ' + h + ' code=' + e.code + ' clean=' + e.wasClean));
+                    }
+                  }
+                  window.WebSocket = DiagWS;
+                }
+                const origErr = console.error.bind(console);
+                console.error = (...a) => { push('console.error ' + a.map((x) => String(x && x.message || x)).join(' ').slice(0, 120)); return origErr(...a); };
+                window.addEventListener('error', (e) => push('window.error ' + String(e.message || '').slice(0, 120)));
+                window.addEventListener('unhandledrejection', (e) => push('unhandled ' + String((e.reason && e.reason.message) || e.reason || '').slice(0, 120)));
               } catch (_) {}
             })();
         """
@@ -1735,6 +1771,16 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
+                    runCatching {
+                        val cm = if (supportsMultiProfile()) {
+                            WebViewCompat.getProfile(view).cookieManager
+                        } else {
+                            android.webkit.CookieManager.getInstance()
+                        }
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(view, true)
+                        cm.flush()
+                    }
                     view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null)
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
@@ -1777,6 +1823,14 @@ class AccountWebActivity : AppCompatActivity() {
             }
 
             created.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                    val msg = consoleMessage?.message()?.take(160).orEmpty()
+                    if (msg.isNotBlank() && consoleMessage?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                        consoleDiagText = msg
+                    }
+                    return true
+                }
+
                 override fun onCreateWindow(
                     view: WebView,
                     isDialog: Boolean,
@@ -1948,6 +2002,14 @@ class AccountWebActivity : AppCompatActivity() {
                     .addBypassRule("[::1]")
                     .addBypassRule("tauri.localhost")
                     .addBypassRule("*.localhost")
+                    // Muse cloud-browser viewer websocket must go direct:
+                    // account proxies/singbox commonly break wss upgrade.
+                    .addBypassRule("*.metaaivm.com")
+                    .addBypassRule("metaaivm.com")
+                    .addBypassRule("*.ecto1usercontent.com")
+                    .addBypassRule("*.metaaiusercontent.com")
+                    .addBypassRule("*.hatch.ai")
+                    .addBypassRule("*.meta.ai")
                     .build()
                 proxyOwner = java.lang.ref.WeakReference(this)
                 ProxyController.getInstance().setProxyOverride(cfg, executor) { onReady() }
@@ -2174,7 +2236,8 @@ class AccountWebActivity : AppCompatActivity() {
             "android=${Build.VERSION.SDK_INT} availMemMB=${mi.availMem / 1048576} " +
             "lowMem=${mi.lowMemory} thresholdMB=${mi.threshold / 1048576} " +
             "rendererRecoveries=$rendererGoneRecoveries stuckReloads=$browserStuckReloads " +
-            "softwareLayer=$useSoftwareLayer url=${mainWebView?.url}"
+            "softwareLayer=$useSoftwareLayer proxy=${if (currentSpec?.proxyUrl.isNullOrBlank()) "none" else "set"} " +
+            "url=${mainWebView?.url} viewer=[$viewerDiagText] console=[$consoleDiagText]"
         lastBrowserDiag = diag
         return diag
     }
@@ -2193,8 +2256,15 @@ class AccountWebActivity : AppCompatActivity() {
                 val wv = mainWebView
                 if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
                 wv.evaluateJavascript(
-                    "(function(){try{var t=(document.body&&document.body.innerText||'');return (t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);}catch(e){return false;}})()",
-                ) { result ->
+                    "(function(){try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var t=(document.body&&document.body.innerText||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);return JSON.stringify({stuck:stuck,diag:d});}catch(e){return JSON.stringify({stuck:false,diag:d});}})()",
+                ) { raw ->
+                    val result = try {
+                        val obj = org.json.JSONObject(raw?.let { org.json.JSONTokener(it).nextValue() as? String } ?: "{}")
+                        viewerDiagText = obj.optString("diag").ifBlank { "empty" }
+                        obj.optBoolean("stuck").toString()
+                    } catch (_: Throwable) {
+                        raw
+                    }
                     if (result == "true") {
                         browserStuckChecks += 1
                         if (browserStuckChecks >= 2) {
@@ -2472,7 +2542,7 @@ class AccountWebActivity : AppCompatActivity() {
                 domStorageEnabled = true
                 databaseEnabled = true
                 setSupportMultipleWindows(supportMultipleWindows)
-                javaScriptCanOpenWindowsAutomatically = false
+                javaScriptCanOpenWindowsAutomatically = true
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
@@ -2505,6 +2575,15 @@ class AccountWebActivity : AppCompatActivity() {
                             "https://manus.im",
                             "https://*.manus.im",
                         ),
+                    )
+                }
+            }
+            if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        VIEWER_DIAG_SCRIPT,
+                        setOf("https://muse.ai", "https://*.muse.ai"),
                     )
                 }
             }
