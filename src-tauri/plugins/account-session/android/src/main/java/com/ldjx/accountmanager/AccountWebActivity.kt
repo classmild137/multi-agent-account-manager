@@ -508,7 +508,7 @@ class AccountWebActivity : AppCompatActivity() {
                           } catch (_) {}
                           const ct = (res.headers && res.headers.get('content-type')) || '';
                           const contentLen = parseInt((res.headers && res.headers.get('content-length')) || '0', 10) || 0;
-                          const skipBodyClone = !reqPath || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(reqPath);
+                          const skipBodyClone = !reqPath || /browser|viewer|websock|vnc|vm[-_/]|session[-_/]token/i.test(reqPath) || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(reqPath);
                           if (!skipBodyClone && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('stream') && (ct.includes('json') || ct.includes('text'))) {
                             res.clone().text().then(inspectText).catch(() => {});
                           }
@@ -1614,7 +1614,10 @@ class AccountWebActivity : AppCompatActivity() {
                     val uri = Uri.parse(url)
                     val host = (uri.host ?: "").lowercase()
                     val isAuthHost = host == "accounts.google.com" || host.endsWith(".google.com") ||
-                        host == "login.microsoftonline.com" || host.endsWith(".facebook.com")
+                        host == "login.microsoftonline.com" || host.endsWith(".facebook.com") ||
+                        host.endsWith(".metaaivm.com") || host == "metaaivm.com" ||
+                        host.endsWith(".ecto1usercontent.com") || host.endsWith(".metaaiusercontent.com") ||
+                        host.endsWith(".hatch.ai") || host.endsWith(".meta.ai")
                     if (!isAuthHost && (!boundOk ||
                         !AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts))
                     ) {
@@ -2053,7 +2056,7 @@ class AccountWebActivity : AppCompatActivity() {
                 val wv = mainWebView
                 if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
                 wv.evaluateJavascript(
-                    "(function(){try{return (document.body&&document.body.innerText||'').indexOf('Connecting to browser')>=0;}catch(e){return false;}})()",
+                    "(function(){try{var t=(document.body&&document.body.innerText||'');return (t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0);}catch(e){return false;}})()",
                 ) { result ->
                     if (result == "true") {
                         browserStuckChecks += 1
@@ -2336,6 +2339,11 @@ class AccountWebActivity : AppCompatActivity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
                 offscreenPreRaster = true
+                setInitialScale(0)
+                textZoom = 100
+                loadsImagesAutomatically = true
+                blockNetworkImage = false
+                blockNetworkLoads = false
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
@@ -2376,6 +2384,7 @@ class AccountWebActivity : AppCompatActivity() {
                 }
             }
         }
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
         if (!isPopup) {
             wv.addJavascriptInterface(desktopBridge, "__diehaoDesktop")
