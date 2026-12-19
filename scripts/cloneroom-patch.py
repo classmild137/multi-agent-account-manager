@@ -157,3 +157,10 @@ if bm.exists():
     txt2 = re.sub(r'<uses-permission[^>]*android:name="([^"]+)"[^>]*/>', _keep, txt)
     bm.write_text(txt2)
     print("patched:", bm, "perms kept", len(seen))
+
+# resolve usesCleartextTraffic conflict: Bcore needs true for container
+if bm.exists():
+    txt = bm.read_text()
+    txt = txt.replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"')
+    bm.write_text(txt)
+    print("patched cleartext false in Bcore")
