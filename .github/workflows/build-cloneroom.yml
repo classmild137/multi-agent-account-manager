@@ -40,6 +40,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
+      - name: Maven mirror init script (avoid maven-central 429)
+        run: |
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/init.gradle <<'EOF'
+          beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }
+                      gradlePluginPortal()
+                      google()
+                      mavenCentral()
+                  }
+              }
+              settings.dependencyResolutionManagement {
+                  repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }
+                  }
+              }
+          }
+          EOF
       - run: npm ci
       - run: npm run tauri -- android init --ci --skip-targets-install
       - name: Apply CloneRoom patch (Bcore container, targetSdk 28)
