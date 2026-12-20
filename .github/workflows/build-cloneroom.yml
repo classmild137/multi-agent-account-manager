@@ -2,6 +2,8 @@ name: Build MultiDeck CloneRoom (experimental)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [cloneroom-experimental]
 
 permissions:
   contents: read
