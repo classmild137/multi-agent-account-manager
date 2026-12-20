@@ -1502,6 +1502,7 @@ class AccountWebActivity : AppCompatActivity() {
             applyAndroidProxyIfNeeded(spec) {}
         }
         mainWebView?.onResume()
+        if (spec != null) mainWebView?.let { applyDesktopScale(it, spec); enforceDesktopLayoutWidth(it, spec) }
         popupWebView?.onResume()
         mainWebView?.resumeTimers()
         if (mainInputEnabled) {
@@ -1602,6 +1603,7 @@ class AccountWebActivity : AppCompatActivity() {
             setOnClickListener {
                 val target = popupWebView ?: mainWebView
                 if (target != null) {
+                    currentSpec?.let { applyDesktopScale(target, it) }
                     if (target.url.isNullOrBlank()) {
                         currentSpec?.let { target.loadUrl(it.entryUrl) }
                     } else {
@@ -1992,6 +1994,7 @@ class AccountWebActivity : AppCompatActivity() {
                         cm.flush()
                     }
                     view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null)
+                    enforceDesktopLayoutWidth(view, spec)
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
                         view.evaluateJavascript(bridgeJs, null)
@@ -2139,7 +2142,9 @@ class AccountWebActivity : AppCompatActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             created.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                         }
+                        applyDesktopScale(created, spec)
                         created.onResume()
+                        enforceDesktopLayoutWidth(created, spec)
                         spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                             created.evaluateJavascript(tzScript, null)
                         }
@@ -2474,7 +2479,7 @@ class AccountWebActivity : AppCompatActivity() {
                 val wv = mainWebView
                 if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
                 wv.evaluateJavascript(
-                    "(function(){try{if(window.__maamFixViewerCanvas)window.__maamFixViewerCanvas();}catch(e){}try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var pr=window.__maamViewerProbe?window.__maamViewerProbe():{};}catch(e){var pr={};}try{var t=(document.body&&document.body.innerText||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);return JSON.stringify({stuck:stuck,diag:d,probe:pr});}catch(e){return JSON.stringify({stuck:false,diag:d,probe:pr});}})()",
+                    "(function(){try{if(window.__maamFixViewerCanvas)window.__maamFixViewerCanvas();}catch(e){}try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var pr=window.__maamViewerProbe?window.__maamViewerProbe():{};}catch(e){var pr={};}try{var t=(document.body&&document.body.innerText||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0||t.indexOf('Browser disconnected')>=0||t.indexOf('Automatic reconnect did not')>=0);return JSON.stringify({stuck:stuck,diag:d,probe:pr});}catch(e){return JSON.stringify({stuck:false,diag:d,probe:pr});}})()",
                 ) { raw ->
                     var stuck = false
                     var wsMsg = -1L
@@ -2524,7 +2529,7 @@ class AccountWebActivity : AppCompatActivity() {
                                     browserStuckDialogShown = false
                                     browserStuckReloads = 0
                                     browserStuckSinceMs = 0L
-                                    mainWebView?.reload()
+                                    mainWebView?.also { w -> currentSpec?.let { applyDesktopScale(w, it) } }?.reload()
                                 }
                                 .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
                                     browserStuckDialogShown = false
@@ -2546,7 +2551,7 @@ class AccountWebActivity : AppCompatActivity() {
                                     useSoftwareLayer = true
                                     mainWebView?.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                                 }
-                                mainWebView?.reload()
+                                mainWebView?.also { w -> currentSpec?.let { applyDesktopScale(w, it) } }?.reload()
                             } else if (!browserStuckDialogShown) {
                                 browserStuckDialogShown = true
                                 AlertDialog.Builder(this@AccountWebActivity)
@@ -2561,7 +2566,7 @@ class AccountWebActivity : AppCompatActivity() {
                                         browserStuckDialogShown = false
                                         browserStuckReloads = 0
                                         browserStuckSinceMs = 0L
-                                        mainWebView?.reload()
+                                        mainWebView?.also { w -> currentSpec?.let { applyDesktopScale(w, it) } }?.reload()
                                     }
                                     .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
                                         browserStuckDialogShown = false
@@ -2815,6 +2820,37 @@ class AccountWebActivity : AppCompatActivity() {
             .edit().putBoolean(spec.uuid, on).apply()
     }
 
+    // Desktop viewer scale must be (re)applied before EVERY load/reload:
+    // setInitialScale only affects the next navigation, and parked-page
+    // restore does not reload at all, so the 1280 layout width was lost
+    // on reopen/account switch (diag inner back to 527).
+    private fun applyDesktopScale(wv: WebView, spec: AndroidAccountSessionSpec) {
+        if (desktopViewerEnabled(spec)) {
+            val dm = resources.displayMetrics
+            val cssW = dm.widthPixels / dm.density
+            val scale = (cssW / 1280f * 100f).toInt().coerceIn(25, 100)
+            wv.setInitialScale(scale)
+        } else {
+            wv.setInitialScale(0)
+        }
+    }
+
+    // Post-hydration layout-width enforcement for parked/restored pages
+    // (no reload happens there). Runs after onPageFinished / in watchdog,
+    // never pre-hydration (that caused React #418).
+    private fun enforceDesktopLayoutWidth(wv: WebView, spec: AndroidAccountSessionSpec) {
+        if (!desktopViewerEnabled(spec)) return
+        val dm = resources.displayMetrics
+        val cssW = dm.widthPixels / dm.density
+        val initScale = cssW / 1280f
+        wv.evaluateJavascript(
+            "(function(){try{if(window.innerWidth>=1000)return;var m=document.querySelector('meta[name=viewport]');" +
+                "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
+                "m.setAttribute('content','width=1280, initial-scale=$initScale');}catch(e){}})()",
+            null,
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureAccountWebView(
         wv: WebView,
@@ -2921,15 +2957,7 @@ class AccountWebActivity : AppCompatActivity() {
         }.getOrDefault(false)
         if (isMuseAccount && !isPopup) useSoftwareLayer = true
         wv.setLayerType(if (useSoftwareLayer && !isPopup) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
-        // Desktop viewer: scale so CSS innerWidth ~= 1280 (diag was 527).
-        if (!isPopup && desktopViewerEnabled(spec)) {
-            val dm = resources.displayMetrics
-            val cssW = dm.widthPixels / dm.density
-            val scale = (cssW / 1280f * 100f).toInt().coerceIn(25, 100)
-            wv.setInitialScale(scale)
-        } else {
-            wv.setInitialScale(0)
-        }
+        if (!isPopup) applyDesktopScale(wv, spec) else wv.setInitialScale(0)
         if (!isPopup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
         }
