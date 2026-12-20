@@ -673,15 +673,15 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
     }
     "ssh" => {
       // VPS SSH tunnel node: ssh://user:password@host:22#Name
-      let user = percent_decode(parsed.username());
+      let user = obj.get("username").and_then(val_as_str)?;
       if user.is_empty() { return None; }
       let mut out = serde_json::Map::new();
       out.insert("type".to_string(), json!("ssh"));
       out.insert("server".to_string(), json!(server));
       out.insert("server_port".to_string(), json!(port));
       out.insert("user".to_string(), json!(user));
-      if let Some(pass) = parsed.password() {
-        out.insert("password".to_string(), json!(percent_decode(pass)));
+      if let Some(pass) = obj.get("password").and_then(val_as_str) {
+        out.insert("password".to_string(), json!(pass));
       }
       Some(make_node("ssh", name, server, port, Value::Object(out)))
     }
@@ -1125,6 +1125,19 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
         out.insert("transport".to_string(), t);
       }
       Some(make_node("vless", name, server, port, Value::Object(out)))
+    }
+    "ssh" => {
+      let user = percent_decode(parsed.username());
+      if user.is_empty() { return None; }
+      let mut out = serde_json::Map::new();
+      out.insert("type".to_string(), json!("ssh"));
+      out.insert("server".to_string(), json!(server));
+      out.insert("server_port".to_string(), json!(port));
+      out.insert("user".to_string(), json!(user));
+      if let Some(pass) = parsed.password() {
+        out.insert("password".to_string(), json!(percent_decode(pass)));
+      }
+      Some(make_node("ssh", name, server, port, Value::Object(out)))
     }
     "trojan" => {
       let password = extract_uri_password(&parsed);
