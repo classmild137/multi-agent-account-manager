@@ -90,6 +90,7 @@ class CloneRoomActivity : Activity() {
         Thread {
             try {
                 val core = BlackBoxCore.get()
+                core.ensureLazyInit()
                 core.createUser(roomUserId)
                 if (core.isInstalled(MUSE_PACKAGE, roomUserId)) {
                     launchMuse(title)
@@ -117,6 +118,7 @@ class CloneRoomActivity : Activity() {
         Thread {
             try {
                 val core = BlackBoxCore.get()
+                core.ensureLazyInit()
                 // Muse needs Google services (FCM etc.); best-effort GMS in-room.
                 try {
                     if (core.isSupportGms && !core.isInstallGms(roomUserId)) {
@@ -147,6 +149,7 @@ class CloneRoomActivity : Activity() {
         setState("Muse Resmi — $title\nMembuka Muse resmi di room #$roomUserId…", null, null)
         Thread {
             val ok = try {
+                BlackBoxCore.get().ensureLazyInit()
                 BlackBoxCore.get().launchApk(MUSE_PACKAGE, roomUserId)
             } catch (t: Throwable) {
                 Log.e(TAG, "launch failed", t)
@@ -215,6 +218,7 @@ class CloneRoomActivity : Activity() {
         if (room < 0) return
         Thread {
             try {
+                BlackBoxCore.get().ensureLazyInit()
                 BlackBoxCore.get().uninstallPackageAsUser(MUSE_PACKAGE, room)
                 BlackBoxCore.get().deleteUser(room)
             } catch (t: Throwable) {

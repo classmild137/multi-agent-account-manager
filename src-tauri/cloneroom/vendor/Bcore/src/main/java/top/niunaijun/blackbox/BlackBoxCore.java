@@ -117,6 +117,17 @@ public class BlackBoxCore extends ClientConfiguration {
     private final int mHostUserId = BRUserHandle.get().myUserId();
 
     private boolean mServicesInitialized = false;
+    // MultiDeck perf: defer heavy container init in host main process until
+    // user actually opens a CloneRoom (see CloneRoomApplication/Activity).
+    private static volatile boolean sLazyMainInit = false;
+    private volatile boolean mLazyInitialized = false;
+    public static void setLazyMainInit(boolean lazy) { sLazyMainInit = lazy; }
+    public synchronized void ensureLazyInit() {
+        if (mLazyInitialized) return;
+        mLazyInitialized = true;
+        try { HookManager.get().init(); } catch (Throwable t) { Slog.w(TAG, "lazy HookManager.init failed", t); }
+        doCreate();
+    }
     private long mLastServiceInitAttempt = 0;
     private static final long SERVICE_INIT_TIMEOUT_MS = 10000; 
     
@@ -859,8 +870,7 @@ public class BlackBoxCore extends ClientConfiguration {
 
         String processName = getProcessName(getContext());
         if (processName.equals(BlackBoxCore.getHostPkg())) {
-            mProcessType = ProcessType.Main;
-            startLogcat();
+            mProcessType = ProcessType.Main; // perf: no logcat reader thread
         } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
             mProcessType = ProcessType.Server;
         } else {
@@ -958,8 +968,10 @@ public class BlackBoxCore extends ClientConfiguration {
         
         
         initVpnService();
-        
-        HookManager.get().init();
+        if (!(sLazyMainInit && isMainProcess())) {
+            HookManager.get().init();
+            mLazyInitialized = true;
+        }
     }
 
     public void doCreate() {

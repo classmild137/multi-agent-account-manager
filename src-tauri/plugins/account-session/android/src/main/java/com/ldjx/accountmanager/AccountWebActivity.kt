@@ -595,8 +595,7 @@ class AccountWebActivity : AppCompatActivity() {
                 console.error = (...a) => { push('console.error ' + a.map((x) => String(x && x.message || x)).join(' ').slice(0, 120)); return origErr(...a); };
                 window.addEventListener('error', (e) => push('window.error ' + String(e.message || '').slice(0, 120)));
                 window.addEventListener('unhandledrejection', (e) => push('unhandled ' + String((e.reason && e.reason.message) || e.reason || '').slice(0, 120)));
-                const rafLoop = () => { stats.raf++; requestAnimationFrame(rafLoop); };
-                requestAnimationFrame(rafLoop);
+                // perf: no rAF counter loop (was 60fps forever)
                 // Canvas/viewport fix, scoped to muse.ai viewer: official
                 // Muse VNC page notes height:100% yields a 0x0 black canvas
                 // in Android WebView; fixed inset is the cure. Only touch
@@ -604,7 +603,7 @@ class AccountWebActivity : AppCompatActivity() {
                 // or the largest canvas while a stuck/preview text shows).
                 const fixCanvas = () => {
                   try {
-                    const t = (document.body && document.body.innerText) || '';
+                    const t = (document.body && document.body.textContent) || '';
                     const viewerish = /Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser/.test(t);
                     if (!viewerish) return;
                     const canvases = Array.from(document.querySelectorAll('canvas'));
@@ -632,8 +631,20 @@ class AccountWebActivity : AppCompatActivity() {
                   } catch (_) {}
                 };
                 window.__maamFixViewerCanvas = fixCanvas;
-                setInterval(fixCanvas, 1500);
-                try { new MutationObserver(() => fixCanvas()).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+                // perf: run only while viewer text present; stop after frame
+                // renders (wsMsg flowing + canvas sized) or viewer disappears.
+                let idleChecks = 0;
+                const fixTimer = setInterval(() => {
+                  const t = (document.body && document.body.textContent) || '';
+                  const viewerish = /Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser/.test(t);
+                  if (!viewerish) { if (++idleChecks >= 3) clearInterval(fixTimer); return; }
+                  idleChecks = 0;
+                  fixCanvas();
+                  const c = document.querySelector('canvas');
+                  if (stats.wsMsg > 20 && c && c.clientWidth > 50 && c.clientHeight > 50 && !/Connecting to browser|Loading browser task|Preparing browser preview/.test(t)) clearInterval(fixTimer);
+                }, 2000);
+                let moPending = false;
+                try { new MutationObserver(() => { if (moPending) return; moPending = true; setTimeout(() => { moPending = false; fixCanvas(); }, 1000); }).observe(document.documentElement, { childList: true, subtree: false }); } catch (_) {}
                 window.__maamViewerProbe = () => {
                   const canvases = Array.from(document.querySelectorAll('canvas'));
                   canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
@@ -2340,7 +2351,7 @@ class AccountWebActivity : AppCompatActivity() {
                 val wv = mainWebView
                 if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
                 wv.evaluateJavascript(
-                    "(function(){try{if(window.__maamFixViewerCanvas)window.__maamFixViewerCanvas();}catch(e){}try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var pr=window.__maamViewerProbe?window.__maamViewerProbe():{};}catch(e){var pr={};}try{var t=(document.body&&document.body.innerText||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);return JSON.stringify({stuck:stuck,diag:d,probe:pr});}catch(e){return JSON.stringify({stuck:false,diag:d,probe:pr});}})()",
+                    "(function(){try{if(window.__maamFixViewerCanvas)window.__maamFixViewerCanvas();}catch(e){}try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var pr=window.__maamViewerProbe?window.__maamViewerProbe():{};}catch(e){var pr={};}try{var t=(document.body&&document.body.textContent||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);return JSON.stringify({stuck:stuck,diag:d,probe:pr});}catch(e){return JSON.stringify({stuck:false,diag:d,probe:pr});}})()",
                 ) { raw ->
                     var stuck = false
                     var wsMsg = -1L
@@ -2465,6 +2476,7 @@ class AccountWebActivity : AppCompatActivity() {
         val probeScript = buildProbeScript(spec)
         var consecutiveLoggedOut = 0
         var loggedOutReported = false
+        var probeDelayMs = 9000L
         val task = object : Runnable {
             override fun run() {
                 if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
@@ -2490,6 +2502,7 @@ class AccountWebActivity : AppCompatActivity() {
                             capturedIdentityHint = parsed.typed
                         }
                         if (parsed.auth) {
+                            probeDelayMs = 30000L // perf: usage refresh 30s once signed in
                             consecutiveLoggedOut = 0
                             probeAwaitingConfirm = false
                             loggedOutReported = false
@@ -2521,7 +2534,7 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                     }
                 }
-                uiHandler.postDelayed(this, 9000L)
+                uiHandler.postDelayed(this, probeDelayMs)
             }
         }
         identityProbeRunnable = task
@@ -2731,7 +2744,8 @@ class AccountWebActivity : AppCompatActivity() {
             val h = Uri.parse(spec.entryUrl).host?.lowercase().orEmpty()
             h == "muse.ai" || h.endsWith(".muse.ai")
         }.getOrDefault(false)
-        if (isMuseAccount && !isPopup) useSoftwareLayer = true
+        // perf: hardware layer by default; software only toggled by viewer
+        // watchdog/renderer recovery when canvas actually blanks.
         wv.setLayerType(if (useSoftwareLayer && !isPopup) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
         wv.setInitialScale(0)
         if (!isPopup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
