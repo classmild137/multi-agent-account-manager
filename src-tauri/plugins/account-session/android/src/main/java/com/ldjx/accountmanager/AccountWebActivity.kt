@@ -81,6 +81,7 @@ class AccountWebActivity : AppCompatActivity() {
     private lateinit var headerTitleView: TextView
     private lateinit var backBtn: Button
     private lateinit var refreshBtn: Button
+    private lateinit var desktopBtn: Button
     private lateinit var closePopupBtn: Button
     private lateinit var mainWebContainer: FrameLayout
     private lateinit var loadingView: ProgressBar
@@ -715,12 +716,13 @@ class AccountWebActivity : AppCompatActivity() {
                   try {
                     const frames = Array.from(document.querySelectorAll('iframe'));
                     const frameInfo = frames.slice(0, 4).map((f) => { let s = '?'; try { s = epOf(f.src || ''); } catch (_) {} return s + ' ' + f.clientWidth + 'x' + f.clientHeight; }).join(',');
-                    let shadowHosts = 0, shadowCanvas = 0, shadowVideo = 0;
+                    let shadowHosts = 0, shadowCanvas = 0, shadowVideo = 0; const shadowInfo = [];
                     const walk = (root, depth) => {
                       if (depth > 4) return;
                       for (const el of root.querySelectorAll('*')) {
                         if (el.shadowRoot) {
                           shadowHosts++;
+                          if (shadowInfo.length < 3) shadowInfo.push(el.tagName.toLowerCase() + ':' + String(el.shadowRoot.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60));
                           shadowCanvas += el.shadowRoot.querySelectorAll('canvas').length;
                           shadowVideo += el.shadowRoot.querySelectorAll('video').length;
                           walk(el.shadowRoot, depth + 1);
@@ -741,7 +743,8 @@ class AccountWebActivity : AppCompatActivity() {
                       'Worker=' + (typeof Worker !== 'undefined'),
                       'Wasm=' + (typeof WebAssembly !== 'undefined'),
                     ].join(' ');
-                    deep = 'iframes=' + frames.length + '[' + frameInfo + '] shadowHosts=' + shadowHosts + ' shadowCanvas=' + shadowCanvas + ' shadowVideo=' + shadowVideo + ' videos=' + videos.length + '[' + vidInfo + '] ' + feat;
+                    const env = 'ua=' + String(navigator.userAgent || '').slice(0, 110) + ' uaMobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'na') + ' platform=' + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform) + ' pointerFine=' + matchMedia('(pointer:fine)').matches + ' hover=' + matchMedia('(hover:hover)').matches + ' touch=' + navigator.maxTouchPoints + ' shadow=[' + shadowInfo.join('|') + ']';
+                    deep = 'iframes=' + frames.length + '[' + frameInfo + '] shadowHosts=' + shadowHosts + ' shadowCanvas=' + shadowCanvas + ' shadowVideo=' + shadowVideo + ' videos=' + videos.length + '[' + vidInfo + '] ' + feat + ' ' + env;
                   } catch (e) { deep = 'deep-err ' + String(e && e.message || e).slice(0, 80); }
                   return {
                     deep,
@@ -897,6 +900,34 @@ class AccountWebActivity : AppCompatActivity() {
             "csv", "tsv", "json", "txt", "md", "xml", "yaml", "yml",
             "doc", "docx", "xls", "xlsx", "ppt", "pptx", "apk",
         )
+
+        // Desktop viewer mode: muse.ai may gate its browser-viewer
+        // component on desktop UA / pointer / viewport (diag 19:54:
+        // canvas count=0, no viewer fetch at all, mobile UA, inner 527px).
+        // Per-account toggle, default ON for muse.ai accounts. Note:
+        // muse.ai sends no COOP/COEP headers, so SAB/COI=false is the
+        // site's own posture, not WebView stripping.
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+        private const val DESKTOP_VIEWER_SCRIPT = """
+            (() => { try {
+              if (window.__maamDesktopViewer) return; window.__maamDesktopViewer = true;
+              const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true }); } catch (_) {} };
+              def(navigator, 'maxTouchPoints', 0);
+              def(navigator, 'platform', 'Win32');
+              try { if (navigator.userAgentData) { def(navigator.userAgentData, 'mobile', false); def(navigator.userAgentData, 'platform', 'Windows'); } } catch (_) {}
+              const origMM = window.matchMedia.bind(window);
+              window.matchMedia = (q) => {
+                const r = origMM(q);
+                try {
+                  const s = String(q);
+                  if (/pointer:\s*fine|hover:\s*hover|any-pointer:\s*fine|any-hover:\s*hover/.test(s)) return { matches: true, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
+                  if (/pointer:\s*coarse|hover:\s*none/.test(s)) return { matches: false, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
+                } catch (_) {}
+                return r;
+              };
+            } catch (_) {} })();
+        """
 
         private fun sanitizeAndroidUserAgent(raw: String): String {
             return raw
@@ -1593,8 +1624,24 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
+        desktopBtn = Button(this).apply {
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener {
+                val spec = currentSpec ?: return@setOnClickListener
+                val next = !desktopViewerEnabled(spec)
+                setDesktopViewerEnabled(spec, next)
+                updateDesktopBtn()
+                // UA/viewport apply on fresh WebView config; reload entry.
+                mainWebView?.let { wv ->
+                    configureAccountWebView(wv, spec, supportMultipleWindows = true, applyInitialSettings = true, isPopup = false)
+                    wv.loadUrl(spec.entryUrl)
+                }
+            }
+        }
         topBar.addView(backBtn)
         topBar.addView(headerTitleView)
+        topBar.addView(desktopBtn)
         topBar.addView(refreshBtn)
 
         val contentFrame = FrameLayout(this).apply {
@@ -2351,6 +2398,13 @@ class AccountWebActivity : AppCompatActivity() {
         return true
     }
 
+    private fun updateDesktopBtn() {
+        if (!::desktopBtn.isInitialized) return
+        val spec = currentSpec
+        desktopBtn.visibility = if (spec != null && isMuseSpec(spec)) View.VISIBLE else View.GONE
+        desktopBtn.text = if (spec != null && desktopViewerEnabled(spec)) "Desktop: On" else "Desktop: Off"
+    }
+
     fun revealCommittedSession(switchSeq: Long, viewInstanceId: Long, title: String) {
         val spec = currentSpec ?: return
         if (spec.switchSeq != switchSeq || spec.viewInstanceId != viewInstanceId) {
@@ -2358,6 +2412,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
         val wv = mainWebView ?: return
         headerTitleView.text = AccountSessionLanguage.localizeTitle(title)
+        updateDesktopBtn()
         loadingView.visibility = View.GONE
         wv.visibility = View.VISIBLE
         wv.isFocusable = true
@@ -2412,7 +2467,7 @@ class AccountWebActivity : AppCompatActivity() {
             "android=${Build.VERSION.SDK_INT} availMemMB=${mi.availMem / 1048576} " +
             "lowMem=${mi.lowMemory} thresholdMB=${mi.threshold / 1048576} " +
             "rendererRecoveries=$rendererGoneRecoveries stuckReloads=$browserStuckReloads " +
-            "softwareLayer=$useSoftwareLayer proxy=${if (currentSpec?.proxyUrl.isNullOrBlank()) "none" else "set"} " +
+            "softwareLayer=$useSoftwareLayer desktopViewer=${currentSpec?.let { desktopViewerEnabled(it) }} proxy=${if (currentSpec?.proxyUrl.isNullOrBlank()) "none" else "set"} " +
             "url=${mainWebView?.url?.substringBefore('?')} stats=[$viewerStatsText] viewer=[$viewerDiagText] console=[$consoleDiagText]"
         lastBrowserDiag = diag
         return diag
@@ -2756,6 +2811,23 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
+
+    private fun isMuseSpec(spec: AndroidAccountSessionSpec): Boolean = runCatching {
+        val h = Uri.parse(spec.entryUrl).host?.lowercase().orEmpty()
+        h == "muse.ai" || h.endsWith(".muse.ai")
+    }.getOrDefault(false)
+
+    private fun desktopViewerEnabled(spec: AndroidAccountSessionSpec): Boolean {
+        if (!isMuseSpec(spec)) return false
+        return getSharedPreferences("multideck_desktop_viewer", Context.MODE_PRIVATE)
+            .getBoolean(spec.uuid, true)
+    }
+
+    private fun setDesktopViewerEnabled(spec: AndroidAccountSessionSpec, on: Boolean) {
+        getSharedPreferences("multideck_desktop_viewer", Context.MODE_PRIVATE)
+            .edit().putBoolean(spec.uuid, on).apply()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureAccountWebView(
         wv: WebView,
@@ -2792,9 +2864,13 @@ class AccountWebActivity : AppCompatActivity() {
                 loadsImagesAutomatically = true
                 blockNetworkImage = false
                 blockNetworkLoads = false
-                val cleanUa = sanitizeAndroidUserAgent(userAgentString)
-                if (cleanUa != userAgentString) {
-                    userAgentString = cleanUa
+                if (desktopViewerEnabled(spec) && !isPopup) {
+                    userAgentString = DESKTOP_UA
+                } else {
+                    val cleanUa = sanitizeAndroidUserAgent(userAgentString)
+                    if (cleanUa != userAgentString) {
+                        userAgentString = cleanUa
+                    }
                 }
             }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -2812,6 +2888,15 @@ class AccountWebActivity : AppCompatActivity() {
                             "https://manus.im",
                             "https://*.manus.im",
                         ),
+                    )
+                }
+            }
+            if (!isPopup && desktopViewerEnabled(spec) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        DESKTOP_VIEWER_SCRIPT,
+                        setOf("https://muse.ai", "https://*.muse.ai"),
                     )
                 }
             }
