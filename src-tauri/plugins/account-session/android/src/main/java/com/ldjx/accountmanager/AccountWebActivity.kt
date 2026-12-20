@@ -698,7 +698,8 @@ class AccountWebActivity : AppCompatActivity() {
                       'Worker=' + (typeof Worker !== 'undefined'),
                       'Wasm=' + (typeof WebAssembly !== 'undefined'),
                     ].join(' ');
-                    const env = 'ua=' + String(navigator.userAgent || '').slice(0, 110) + ' uaMobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'na') + ' platform=' + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform) + ' pointerFine=' + matchMedia('(pointer:fine)').matches + ' hover=' + matchMedia('(hover:hover)').matches + ' touch=' + navigator.maxTouchPoints + ' shadow=[' + shadowInfo.join('|') + ']';
+                    const htmlAttrs = (() => { try { const de = document.documentElement; const attrs = Array.from(de.attributes).map((a) => a.name + '=' + String(a.value).slice(0, 60)).join(' '); const mv = document.querySelector('meta[name=viewport]'); return 'html=[' + attrs + '] bodyClass=' + String(document.body ? document.body.className : '').slice(0, 80) + ' metaViewport=' + (mv ? String(mv.getAttribute('content') || '').slice(0, 60) : 'none') + ' lang=' + navigator.language + ' tz=' + (Intl.DateTimeFormat().resolvedOptions().timeZone || '?') + ' dark=' + matchMedia('(prefers-color-scheme: dark)').matches; } catch (_) { return 'html=[?]'; } })();
+                    const env = htmlAttrs + ' ua=' + String(navigator.userAgent || '').slice(0, 110) + ' uaMobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'na') + ' platform=' + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform) + ' pointerFine=' + matchMedia('(pointer:fine)').matches + ' hover=' + matchMedia('(hover:hover)').matches + ' touch=' + navigator.maxTouchPoints + ' shadow=[' + shadowInfo.join('|') + ']';
                     deep = 'iframes=' + frames.length + '[' + frameInfo + '] shadowHosts=' + shadowHosts + ' shadowCanvas=' + shadowCanvas + ' shadowVideo=' + shadowVideo + ' videos=' + videos.length + '[' + vidInfo + '] ' + feat + ' ' + env;
                   } catch (e) { deep = 'deep-err ' + String(e && e.message || e).slice(0, 80); }
                   return {
@@ -872,7 +873,7 @@ class AccountWebActivity : AppCompatActivity() {
         // BEFORE quota/diag scripts so page JS never sees mobile env.
         private const val DESKTOP_VIEWER_SCRIPT = """
             (() => { try {
-              if (window.__maamDesktopViewer3) return; window.__maamDesktopViewer3 = true;
+              if (window.__maamDesktopViewer4) return; window.__maamDesktopViewer4 = true;
               const W = 1280, H = 800;
               const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true, enumerable: true }); return true; } catch (_) { return false; } };
               const uaData = {
@@ -888,7 +889,6 @@ class AccountWebActivity : AppCompatActivity() {
               };
               const navProps = {
                 maxTouchPoints: 0, platform: 'Win32', vendor: 'Google Inc.',
-                language: 'en-US', languages: ['en-US', 'en'],
                 userAgentData: uaData,
                 userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
                 appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
@@ -1927,7 +1927,10 @@ class AccountWebActivity : AppCompatActivity() {
                     // HTML can be the mobile variant while the client
                     // hydrates as desktop -> React #418 (diag 21:14).
                     // Refetch the main document with aligned desktop
-                    // headers so server and client agree.
+                    // headers so server and client agree. Accept-Language is passed
+                    // through untouched and navigator.language is NOT spoofed:
+                    // forcing en-US mismatched account locale -> <html lang>
+                    // React #418 args[]=HTML (diag 21:29).
                     if (!request.isForMainFrame || request.method != "GET") return null
                     if (!desktopViewerEnabled(spec)) return null
                     val uri = request.url ?: return null
@@ -2873,7 +2876,7 @@ class AccountWebActivity : AppCompatActivity() {
         conn.requestMethod = "GET"
         for ((k, v) in request.requestHeaders) {
             val lk = k.lowercase()
-            if (lk.startsWith("sec-ch-ua") || lk == "user-agent" || lk == "accept-language" || lk == "cookie") continue
+            if (lk.startsWith("sec-ch-ua") || lk == "user-agent" || lk == "cookie") continue
             runCatching { conn.setRequestProperty(k, v) }
         }
         conn.setRequestProperty("User-Agent", DESKTOP_UA)
@@ -2883,7 +2886,6 @@ class AccountWebActivity : AppCompatActivity() {
         )
         conn.setRequestProperty("Sec-CH-UA-Mobile", "?0")
         conn.setRequestProperty("Sec-CH-UA-Platform", "\"Windows\"")
-        conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
         cm.getCookie(request.url.toString())?.takeIf { it.isNotBlank() }?.let {
             conn.setRequestProperty("Cookie", it)
         }
