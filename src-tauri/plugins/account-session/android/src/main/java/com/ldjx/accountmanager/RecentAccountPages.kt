@@ -19,7 +19,7 @@ import androidx.webkit.WebViewCompat
 
 internal object RecentAccountPages : ComponentCallbacks2 {
     private const val MAX_ACCOUNT_PAGES = 1
-    private const val IDLE_TIMEOUT_MS = 60_000L // perf: parked page max 1, freed after 60s idle
+    private const val IDLE_TIMEOUT_MS = 120_000L
     private data class Entry(val view: WebView, val expiresAt: Long)
 
     private val pages = linkedMapOf<Pair<String, String>, Entry>()

@@ -557,6 +557,119 @@ class AccountWebActivity : AppCompatActivity() {
             })();
         """
 
+        // Observe-only diagnostics for Muse cloud-browser viewer: records
+        // websocket host + open/error/close code and console errors.
+        // Never records URL query/path tokens or message payloads.
+        private const val VIEWER_DIAG_SCRIPT = """
+            (() => {
+              try {
+                if (window.__maamViewerDiagInstalled) return;
+                window.__maamViewerDiagInstalled = true;
+                const log = window.__maamViewerDiag = [];
+                const stats = window.__maamViewerStats = { wsNew: 0, wsOpen: 0, wsMsg: 0, wsBytes: 0, lastOpenAt: 0, lastMsgAt: 0, raf: 0 };
+                const push = (s) => { try { log.push(String(s).slice(0, 160)); if (log.length > 40) log.shift(); } catch (_) {} };
+                const hostOf = (u) => { try { return new URL(String(u), location.href).hostname; } catch (_) { return '?'; } };
+                const OrigWS = window.WebSocket;
+                if (typeof OrigWS === 'function') {
+                  class DiagWS extends OrigWS {
+                    constructor(url, protocols) {
+                      super(url, protocols);
+                      const h = hostOf(url);
+                      stats.wsNew++; push('ws-new ' + h);
+                      this.addEventListener('open', () => { stats.wsOpen++; stats.lastOpenAt = Date.now(); push('ws-open ' + h); });
+                      this.addEventListener('message', (e) => {
+                        stats.wsMsg++; stats.lastMsgAt = Date.now();
+                        try {
+                          if (typeof e.data === 'string') stats.wsBytes += e.data.length;
+                          else if (e.data && typeof e.data.size === 'number') stats.wsBytes += e.data.size;
+                          else if (e.data && typeof e.data.byteLength === 'number') stats.wsBytes += e.data.byteLength;
+                        } catch (_) {}
+                      });
+                      this.addEventListener('error', () => push('ws-error ' + h + ' rs=' + this.readyState));
+                      this.addEventListener('close', (e) => push('ws-close ' + h + ' code=' + e.code + ' clean=' + e.wasClean));
+                    }
+                  }
+                  window.WebSocket = DiagWS;
+                }
+                const origErr = console.error.bind(console);
+                console.error = (...a) => { push('console.error ' + a.map((x) => String(x && x.message || x)).join(' ').slice(0, 120)); return origErr(...a); };
+                window.addEventListener('error', (e) => push('window.error ' + String(e.message || '').slice(0, 120)));
+                window.addEventListener('unhandledrejection', (e) => push('unhandled ' + String((e.reason && e.reason.message) || e.reason || '').slice(0, 120)));
+                const rafLoop = () => { stats.raf++; requestAnimationFrame(rafLoop); };
+                requestAnimationFrame(rafLoop);
+                // Canvas/viewport fix, scoped to muse.ai viewer: official
+                // Muse VNC page notes height:100% yields a 0x0 black canvas
+                // in Android WebView; fixed inset is the cure. Only touch
+                // canvases that look like the viewer (zero/tiny client size,
+                // or the largest canvas while a stuck/preview text shows).
+                const fixCanvas = () => {
+                  try {
+                    const t = (document.body && document.body.innerText) || '';
+                    const viewerish = /Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser/.test(t);
+                    if (!viewerish) return;
+                    const canvases = Array.from(document.querySelectorAll('canvas'));
+                    if (!canvases.length) return;
+                    canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
+                    for (const c of canvases.slice(0, 2)) {
+                      const parent = c.parentElement;
+                      if (parent) {
+                        const ps = getComputedStyle(parent);
+                        if (ps.position === 'static') parent.style.position = 'relative';
+                        if (parent.clientHeight < 50) parent.style.minHeight = '60vh';
+                      }
+                      c.style.position = 'absolute';
+                      c.style.inset = '0';
+                      c.style.width = '100%';
+                      c.style.height = '100%';
+                      c.style.display = 'block';
+                      if ((c.width === 0 || c.height === 0) && c.clientWidth > 0 && c.clientHeight > 0) {
+                        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                        c.width = Math.round(c.clientWidth * dpr);
+                        c.height = Math.round(c.clientHeight * dpr);
+                      }
+                    }
+                    window.dispatchEvent(new Event('resize'));
+                  } catch (_) {}
+                };
+                window.__maamFixViewerCanvas = fixCanvas;
+                setInterval(fixCanvas, 1500);
+                try { new MutationObserver(() => fixCanvas()).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+                window.__maamViewerProbe = () => {
+                  const canvases = Array.from(document.querySelectorAll('canvas'));
+                  canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
+                  const c = canvases[0];
+                  let nonBlank = 'na';
+                  if (c && c.width > 0 && c.height > 0) {
+                    try {
+                      const ctx = c.getContext('2d');
+                      if (ctx) {
+                        const pts = [[0.5,0.5],[0.25,0.25],[0.75,0.75],[0.5,0.25],[0.25,0.75]];
+                        nonBlank = 'false';
+                        for (const [fx, fy] of pts) {
+                          const d = ctx.getImageData(Math.floor(c.width*fx), Math.floor(c.height*fy), 1, 1).data;
+                          if (d[3] > 0 && (d[0] + d[1] + d[2]) > 12) { nonBlank = 'true'; break; }
+                        }
+                      }
+                    } catch (_) { nonBlank = 'err'; }
+                  }
+                  return {
+                    canvasCount: canvases.length,
+                    canvasW: c ? c.width : 0, canvasH: c ? c.height : 0,
+                    clientW: c ? c.clientWidth : 0, clientH: c ? c.clientHeight : 0,
+                    dpr: window.devicePixelRatio || 1,
+                    visibility: document.visibilityState,
+                    innerW: window.innerWidth, innerH: window.innerHeight,
+                    nonBlank,
+                    wsNew: stats.wsNew, wsOpen: stats.wsOpen, wsMsg: stats.wsMsg, wsBytes: stats.wsBytes,
+                    lastOpenAgoMs: stats.lastOpenAt ? Date.now() - stats.lastOpenAt : -1,
+                    lastMsgAgoMs: stats.lastMsgAt ? Date.now() - stats.lastMsgAt : -1,
+                    raf: stats.raf,
+                  };
+                };
+              } catch (_) {}
+            })();
+        """
+
         private const val ANDROID_DOWNLOAD_BRIDGE_NAME = "__maamAndroidDownload"
         private const val MAX_BLOB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
         private const val BLOB_DOWNLOAD_INIT_SCRIPT = """
@@ -1283,6 +1396,7 @@ class AccountWebActivity : AppCompatActivity() {
         mainWebView?.resumeTimers()
         if (mainInputEnabled) {
             spec?.let(::startIdentityProbeLoop)
+            startBrowserStuckWatchdog()
         }
     }
 
@@ -1777,6 +1891,7 @@ class AccountWebActivity : AppCompatActivity() {
                                 "priority=${detail.rendererPriorityAtExit()} url=${view.url}",
                         )
                         RecentAccountPages.discardAll()
+                        useSoftwareLayer = true
                         mainWebContainer.removeView(view)
                         mainWebView = null
                         runCatching { view.destroy() }
@@ -2158,6 +2273,7 @@ class AccountWebActivity : AppCompatActivity() {
         mainInputEnabled = true
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             startIdentityProbeLoop(spec)
+            startBrowserStuckWatchdog()
         }
     }
 
@@ -2217,7 +2333,102 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
-    // perf: browser-preview watchdog removed entirely (smooth-first).
+    private fun startBrowserStuckWatchdog() {
+        stopBrowserStuckWatchdog()
+        val runnable = object : Runnable {
+            override fun run() {
+                val wv = mainWebView
+                if (wv == null || !mainInputEnabled || isFinishing || isDestroyed) return
+                wv.evaluateJavascript(
+                    "(function(){try{if(window.__maamFixViewerCanvas)window.__maamFixViewerCanvas();}catch(e){}try{var d=(window.__maamViewerDiag||[]).join(' ; ');}catch(e){var d='';}try{var pr=window.__maamViewerProbe?window.__maamViewerProbe():{};}catch(e){var pr={};}try{var t=(document.body&&document.body.innerText||'');var stuck=(t.indexOf('Connecting to browser')>=0||t.indexOf('Loading browser task')>=0||t.indexOf('Preparing browser preview')>=0||t.indexOf('Connecting...')>=0);return JSON.stringify({stuck:stuck,diag:d,probe:pr});}catch(e){return JSON.stringify({stuck:false,diag:d,probe:pr});}})()",
+                ) { raw ->
+                    var stuck = false
+                    var wsMsg = -1L
+                    var lastOpenAgo = -1L
+                    var nonBlank = "na"
+                    try {
+                        val obj = org.json.JSONObject(raw?.let { org.json.JSONTokener(it).nextValue() as? String } ?: "{}")
+                        viewerDiagText = obj.optString("diag").ifBlank { "empty" }
+                        stuck = obj.optBoolean("stuck")
+                        val pr = obj.optJSONObject("probe")
+                        if (pr != null) {
+                            wsMsg = pr.optLong("wsMsg", -1L)
+                            lastOpenAgo = pr.optLong("lastOpenAgoMs", -1L)
+                            nonBlank = pr.optString("nonBlank", "na")
+                            viewerStatsText =
+                                "canvas=${pr.optInt("canvasW")}x${pr.optInt("canvasH")} client=${pr.optInt("clientW")}x${pr.optInt("clientH")} " +
+                                "count=${pr.optInt("canvasCount")} dpr=${pr.optDouble("dpr", 1.0)} vis=${pr.optString("visibility")} " +
+                                "inner=${pr.optInt("innerW")}x${pr.optInt("innerH")} nonBlank=$nonBlank raf=${pr.optLong("raf")} " +
+                                "wsNew=${pr.optLong("wsNew")} wsOpen=${pr.optLong("wsOpen")} wsMsg=$wsMsg wsBytes=${pr.optLong("wsBytes")} " +
+                                "lastOpenAgoMs=$lastOpenAgo lastMsgAgoMs=${pr.optLong("lastMsgAgoMs", -1L)}"
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    val now = System.currentTimeMillis()
+                    // Progress = frames actually arriving/rendering, or a
+                    // fresh ws-open while messages flow. Reconnect cycling
+                    // with opens but no messages/frame is NOT progress
+                    // forever: cap total stuck wait at ~90s before acting.
+                    val msgProgress = wsMsg >= 0 && lastWsMsgCount >= 0 && wsMsg > lastWsMsgCount
+                    if (wsMsg >= 0) lastWsMsgCount = wsMsg
+                    if (msgProgress || nonBlank == "true") lastWsProgressMs = now
+                    if (stuck && nonBlank != "true") {
+                        if (browserStuckSinceMs == 0L) browserStuckSinceMs = now
+                        browserStuckChecks += 1
+                        val stuckForMs = now - browserStuckSinceMs
+                        val recentOpen = lastOpenAgo in 0..25000
+                        val progressing = msgProgress || (recentOpen && stuckForMs < 90000)
+                        if (!progressing && stuckForMs >= 60000) {
+                            if (browserStuckReloads < 1) {
+                                browserStuckReloads += 1
+                                browserStuckSinceMs = 0L
+                                // Toggle to software layer before reload:
+                                // hardware canvas can stay blank in WebView.
+                                if (!useSoftwareLayer) {
+                                    useSoftwareLayer = true
+                                    mainWebView?.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                }
+                                mainWebView?.reload()
+                            } else if (!browserStuckDialogShown) {
+                                browserStuckDialogShown = true
+                                AlertDialog.Builder(this@AccountWebActivity)
+                                    .setTitle(AccountSessionLanguage.text("浏览器连接卡住", "Browser connection stuck"))
+                                    .setMessage(
+                                        AccountSessionLanguage.text(
+                                            "Muse 内置浏览器一直停留在 Connecting to browser。重载页面通常可以恢复；如果反复出现，请检查网络/代理，或稍后再试。",
+                                            "Muse's built-in browser preview is stuck. Reloading usually recovers it; if it keeps happening, check your network/proxy or try again later.\n\n" + browserDiag("watchdog stuck"),
+                                        ),
+                                    )
+                                    .setPositiveButton(AccountSessionLanguage.text("重载", "Reload")) { _, _ ->
+                                        browserStuckDialogShown = false
+                                        browserStuckReloads = 0
+                                        browserStuckSinceMs = 0L
+                                        mainWebView?.reload()
+                                    }
+                                    .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
+                                        browserStuckDialogShown = false
+                                        browserStuckSinceMs = 0L
+                                    }
+                                    .setNeutralButton("Copy diag") { _, _ ->
+                                        browserStuckDialogShown = false
+                                        copyDiag()
+                                    }
+                                    .show()
+                            }
+                        }
+                    } else {
+                        browserStuckChecks = 0
+                        browserStuckReloads = 0
+                        browserStuckSinceMs = 0L
+                    }
+                }
+                uiHandler.postDelayed(this, 10000L)
+            }
+        }
+        browserStuckRunnable = runnable
+        uiHandler.postDelayed(runnable, 10000L)
+    }
+
     private fun stopBrowserStuckWatchdog() {
         browserStuckRunnable?.let { uiHandler.removeCallbacks(it) }
         browserStuckRunnable = null
@@ -2254,7 +2465,6 @@ class AccountWebActivity : AppCompatActivity() {
         val probeScript = buildProbeScript(spec)
         var consecutiveLoggedOut = 0
         var loggedOutReported = false
-        var probeDelayMs = 9000L
         val task = object : Runnable {
             override fun run() {
                 if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
@@ -2280,7 +2490,6 @@ class AccountWebActivity : AppCompatActivity() {
                             capturedIdentityHint = parsed.typed
                         }
                         if (parsed.auth) {
-                            probeDelayMs = 30000L // perf: usage refresh 30s once signed in
                             consecutiveLoggedOut = 0
                             probeAwaitingConfirm = false
                             loggedOutReported = false
@@ -2312,7 +2521,7 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                     }
                 }
-                uiHandler.postDelayed(this, probeDelayMs)
+                uiHandler.postDelayed(this, 9000L)
             }
         }
         identityProbeRunnable = task
@@ -2490,7 +2699,15 @@ class AccountWebActivity : AppCompatActivity() {
                     )
                 }
             }
-            // perf: viewer diag/canvas script removed (smooth-first)
+            if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        VIEWER_DIAG_SCRIPT,
+                        setOf("https://muse.ai", "https://*.muse.ai"),
+                    )
+                }
+            }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(wv, BLOB_DOWNLOAD_INIT_SCRIPT, setOf("*"))
@@ -2514,8 +2731,7 @@ class AccountWebActivity : AppCompatActivity() {
             val h = Uri.parse(spec.entryUrl).host?.lowercase().orEmpty()
             h == "muse.ai" || h.endsWith(".muse.ai")
         }.getOrDefault(false)
-        // perf: hardware layer by default; software only toggled by viewer
-        // watchdog/renderer recovery when canvas actually blanks.
+        if (isMuseAccount && !isPopup) useSoftwareLayer = true
         wv.setLayerType(if (useSoftwareLayer && !isPopup) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
         wv.setInitialScale(0)
         if (!isPopup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
