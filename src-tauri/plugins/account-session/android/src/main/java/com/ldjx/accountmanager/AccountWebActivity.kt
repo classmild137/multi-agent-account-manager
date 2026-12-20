@@ -583,7 +583,14 @@ class AccountWebActivity : AppCompatActivity() {
                 // brand checks inside the page's session preparation.
                 // Only console.error serialization + error listeners.
                 const redact = (t) => String(t)
-                  .replace(/([?&][^=\s&]+)=[^\s&]+/g, '$1=[redacted]')
+                  // React minified-error args are safe diagnostic tokens
+                  // (e.g. #418 args[]=HTML): keep short word/tag values so
+                  // hydration mismatches stay identifiable, redact rest.
+                  .replace(/(react\.dev\/errors\/\d+\?args\[\]=)([^&\s]*)/g, (m, pre, v) => {
+                    try { const d = decodeURIComponent(v); return pre + (/^[A-Za-z]+(?:[ _-][A-Za-z]+){0,3}$/.test(d) && d.length <= 40 ? d : '[redacted]'); }
+                    catch (_) { return pre + '[redacted]'; }
+                  })
+                  .replace(/([?&][^=\s&]+)=([^\s&]*)/g, (m, k, v) => k.endsWith('args[]') ? m : k + '=[redacted]')
                   .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
                   .replace(/eyJ[A-Za-z0-9._-]{20,}/g, '[jwt]')
                   .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long]');
@@ -881,6 +888,7 @@ class AccountWebActivity : AppCompatActivity() {
               };
               const navProps = {
                 maxTouchPoints: 0, platform: 'Win32', vendor: 'Google Inc.',
+                language: 'en-US', languages: ['en-US', 'en'],
                 userAgentData: uaData,
                 userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
                 appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
@@ -1909,6 +1917,25 @@ class AccountWebActivity : AppCompatActivity() {
 
             var mainLoadFailed = false
             created.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): WebResourceResponse? {
+                    // Desktop spoof is client-side only; the server still
+                    // sees WebView client hints (Sec-CH-UA-Mobile: ?1,
+                    // platform Android) + device Accept-Language, so SSR
+                    // HTML can be the mobile variant while the client
+                    // hydrates as desktop -> React #418 (diag 21:14).
+                    // Refetch the main document with aligned desktop
+                    // headers so server and client agree.
+                    if (!request.isForMainFrame || request.method != "GET") return null
+                    if (!desktopViewerEnabled(spec)) return null
+                    val uri = request.url ?: return null
+                    val host = (uri.host ?: "").lowercase()
+                    if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) return null
+                    return runCatching { fetchDesktopDocument(view, spec, request) }.getOrNull()
+                }
+
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     if (view !== mainWebView || currentSpec !== spec) return
                     mainLoadFailed = false
@@ -2820,6 +2847,86 @@ class AccountWebActivity : AppCompatActivity() {
             .edit().putBoolean(spec.uuid, on).apply()
     }
 
+    // Main-document refetch with desktop-aligned headers (see
+    // shouldInterceptRequest). Cookies come from this account's own
+    // profile cookie manager and Set-Cookie goes back to it; nothing is
+    // logged. Account proxy is honored via resolveJavaNetProxy; if a
+    // proxy is set but unresolvable we return null (normal WebView load)
+    // rather than bypassing it.
+    private fun fetchDesktopDocument(
+        view: WebView,
+        spec: AndroidAccountSessionSpec,
+        request: WebResourceRequest,
+    ): WebResourceResponse? {
+        val url = URL(request.url.toString())
+        val proxy = resolveJavaNetProxy(spec.proxyUrl)
+        if (!spec.proxyUrl.isNullOrBlank() && proxy == null) return null
+        val cm = if (supportsMultiProfile()) {
+            runCatching { WebViewCompat.getProfile(view).cookieManager }.getOrNull()
+        } else {
+            android.webkit.CookieManager.getInstance()
+        } ?: return null
+        val conn = (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.requestMethod = "GET"
+        for ((k, v) in request.requestHeaders) {
+            val lk = k.lowercase()
+            if (lk.startsWith("sec-ch-ua") || lk == "user-agent" || lk == "accept-language" || lk == "cookie") continue
+            runCatching { conn.setRequestProperty(k, v) }
+        }
+        conn.setRequestProperty("User-Agent", DESKTOP_UA)
+        conn.setRequestProperty(
+            "Sec-CH-UA",
+            "\"Chromium\";v=\"142\", \"Google Chrome\";v=\"142\", \"Not_A Brand\";v=\"99\"",
+        )
+        conn.setRequestProperty("Sec-CH-UA-Mobile", "?0")
+        conn.setRequestProperty("Sec-CH-UA-Platform", "\"Windows\"")
+        conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        cm.getCookie(request.url.toString())?.takeIf { it.isNotBlank() }?.let {
+            conn.setRequestProperty("Cookie", it)
+        }
+        val code = conn.responseCode
+        // Persist any Set-Cookie back into the account profile.
+        runCatching {
+            for ((k, values) in conn.headerFields) {
+                if (k != null && k.equals("Set-Cookie", ignoreCase = true)) {
+                    for (v in values) cm.setCookie(request.url.toString(), v)
+                }
+            }
+            cm.flush()
+        }
+        if (code in 300..399) {
+            // Let WebView handle redirects itself (auth flows etc.).
+            conn.disconnect()
+            return null
+        }
+        val contentType = conn.contentType ?: "text/html"
+        if (!contentType.contains("text/html", ignoreCase = true)) {
+            conn.disconnect()
+            return null
+        }
+        val stream = if (code >= 400) conn.errorStream ?: conn.inputStream else conn.inputStream
+        val headers = mutableMapOf<String, String>()
+        for ((k, values) in conn.headerFields) {
+            if (k == null || values.isEmpty()) continue
+            val lk = k.lowercase()
+            if (lk == "content-encoding" || lk == "content-length" || lk == "transfer-encoding" ||
+                lk == "set-cookie" || lk == "connection"
+            ) continue
+            headers[k] = values.joinToString(", ")
+        }
+        return WebResourceResponse(
+            "text/html",
+            conn.contentEncoding ?: "utf-8",
+            code,
+            conn.responseMessage ?: "OK",
+            headers,
+            stream,
+        )
+    }
+
     // Desktop viewer scale must be (re)applied before EVERY load/reload:
     // setInitialScale only affects the next navigation, and parked-page
     // restore does not reload at all, so the 1280 layout width was lost
@@ -2840,6 +2947,19 @@ class AccountWebActivity : AppCompatActivity() {
     // never pre-hydration (that caused React #418).
     private fun enforceDesktopLayoutWidth(wv: WebView, spec: AndroidAccountSessionSpec) {
         if (!desktopViewerEnabled(spec)) return
+        // Delay past React hydration: mutating Next-managed <meta viewport>
+        // while hydration is still pending can itself trigger React #418
+        // (diag 21:14, inner=1280 ok but #418 returned). Layout width is
+        // already 1280 from setInitialScale on fresh loads; this only
+        // rescues parked/restored pages, where a few seconds is fine.
+        uiHandler.postDelayed({
+            if (!isDestroyed && !isFinishing && desktopViewerEnabled(spec)) {
+                enforceDesktopLayoutWidthNow(wv, spec)
+            }
+        }, 4000)
+    }
+
+    private fun enforceDesktopLayoutWidthNow(wv: WebView, spec: AndroidAccountSessionSpec) {
         val dm = resources.displayMetrics
         val cssW = dm.widthPixels / dm.density
         val initScale = cssW / 1280f
