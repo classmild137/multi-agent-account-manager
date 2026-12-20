@@ -233,6 +233,14 @@ pub fn build_timezone_override_init_js(timezone: &str) -> String {
     r#"(() => {{
   const TZ = {tz_json};
   if (!TZ || window.__maamTimezoneOverride === TZ) return;
+  // Never wrap Intl/Date on muse.ai: the wrapped DateTimeFormat throws
+  // "Method UnwrapDateTimeFormat called on incompatible receiver" inside
+  // muse.ai components, which can kill the cloud-browser viewer before
+  // its canvas is created (stuck "Connecting to browser", canvas count 0).
+  try {{
+    const h = (location.hostname || '').toLowerCase();
+    if (h === 'muse.ai' || h.endsWith('.muse.ai')) return;
+  }} catch (_) {{}}
   const NativeDate = window.Date;
   const NativeIntl = window.Intl;
   if (!NativeDate || !NativeIntl || !NativeIntl.DateTimeFormat) return;
@@ -311,7 +319,10 @@ pub fn build_timezone_override_init_js(timezone: &str) -> String {
   const WrappedDTF = function DateTimeFormat(locales, options) {{
     const nextOpts = injectTzOpt(options);
     if (new.target) {{
-      return new NativeDTF(locales, nextOpts);
+      // Reflect.construct with the real new.target so subclass instances
+      // get native internal slots (plain `new NativeDTF` return breaks
+      // UnwrapDateTimeFormat for subclasses).
+      return Reflect.construct(NativeDTF, [locales, nextOpts], new.target);
     }}
     return NativeDTF(locales, nextOpts);
   }};
