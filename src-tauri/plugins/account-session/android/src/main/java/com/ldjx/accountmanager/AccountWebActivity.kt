@@ -567,16 +567,21 @@ class AccountWebActivity : AppCompatActivity() {
                 window.__maamViewerDiagInstalled = true;
                 const log = window.__maamViewerDiag = [];
                 const stats = window.__maamViewerStats = { wsNew: 0, wsOpen: 0, wsMsg: 0, wsBytes: 0, lastOpenAt: 0, lastMsgAt: 0, raf: 0 };
-                const push = (s) => { try { log.push(String(s).slice(0, 160)); if (log.length > 40) log.shift(); } catch (_) {} };
+                const push = (s) => { try { log.push(String(s).slice(0, 220)); if (log.length > 60) log.shift(); } catch (_) {} };
                 const hostOf = (u) => { try { return new URL(String(u), location.href).hostname; } catch (_) { return '?'; } };
+                // Endpoint mapping: host + path shape + query KEY names only.
+                // Never values/tokens/cookies/bodies. Long/id-like path
+                // segments are redacted to :id so session ids stay private.
+                const epOf = (u) => { try { const x = new URL(String(u), location.href); const path = x.pathname.split('/').map((seg) => (seg.length > 24 || /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg) || /^[A-Za-z0-9_-]{32,}$/.test(seg)) ? ':id' : seg).join('/'); const qk = Array.from(x.searchParams.keys()).slice(0, 8).join(','); return x.hostname + path + (qk ? ' ?keys=' + qk : ''); } catch (_) { return '?'; } };
+                const interesting = (u) => /browser|viewer|vnc|websock|preview|session|token|hatch|metaaivm|vm[-_/]|task/i.test(String(u));
                 const OrigWS = window.WebSocket;
                 if (typeof OrigWS === 'function') {
                   class DiagWS extends OrigWS {
                     constructor(url, protocols) {
                       super(url, protocols);
                       const h = hostOf(url);
-                      stats.wsNew++; push('ws-new ' + h);
-                      this.addEventListener('open', () => { stats.wsOpen++; stats.lastOpenAt = Date.now(); push('ws-open ' + h); });
+                      stats.wsNew++; push('ws-new ' + epOf(url) + ' protoReq=' + (protocols ? String(protocols).slice(0, 80) : 'none'));
+                      this.addEventListener('open', () => { stats.wsOpen++; stats.lastOpenAt = Date.now(); push('ws-open ' + h + ' proto=' + (this.protocol || 'none')); });
                       this.addEventListener('message', (e) => {
                         stats.wsMsg++; stats.lastMsgAt = Date.now();
                         try {
@@ -591,6 +596,35 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   window.WebSocket = DiagWS;
                 }
+                try {
+                  const origFetch = window.fetch;
+                  if (typeof origFetch === 'function') {
+                    window.fetch = function(...args) {
+                      const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                      const m = String((args[1] && args[1].method) || (args[0] && args[0].method) || 'GET').toUpperCase();
+                      const hit = interesting(u);
+                      const pr = origFetch.apply(this, args);
+                      if (hit) { push('fetch ' + m + ' ' + epOf(u)); pr.then((r) => push('fetch-res ' + m + ' ' + epOf(u) + ' status=' + r.status + ' ct=' + String((r.headers && r.headers.get('content-type')) || '').slice(0, 40))).catch((e) => push('fetch-err ' + m + ' ' + epOf(u) + ' ' + String(e && e.name || e).slice(0, 60))); }
+                      return pr;
+                    };
+                  }
+                } catch (_) {}
+                try {
+                  const OrigXHR = window.XMLHttpRequest;
+                  if (typeof OrigXHR === 'function') {
+                    const origOpen = OrigXHR.prototype.open;
+                    OrigXHR.prototype.open = function(method, url, ...rest) {
+                      try { if (interesting(url)) { push('xhr ' + String(method).toUpperCase() + ' ' + epOf(url)); this.addEventListener('loadend', () => push('xhr-res ' + epOf(url) + ' status=' + this.status)); } } catch (_) {}
+                      return origOpen.call(this, method, url, ...rest);
+                    };
+                  }
+                } catch (_) {}
+                try {
+                  const OrigES = window.EventSource;
+                  if (typeof OrigES === 'function') {
+                    window.EventSource = class extends OrigES { constructor(url, cfg) { super(url, cfg); push('eventsource ' + epOf(url) + ' creds=' + !!(cfg && cfg.withCredentials)); } };
+                  }
+                } catch (_) {}
                 const origErr = console.error.bind(console);
                 console.error = (...a) => { push('console.error ' + a.map((x) => String(x && x.message || x)).join(' ').slice(0, 120)); return origErr(...a); };
                 window.addEventListener('error', (e) => push('window.error ' + String(e.message || '').slice(0, 120)));
@@ -2321,7 +2355,7 @@ class AccountWebActivity : AppCompatActivity() {
             "lowMem=${mi.lowMemory} thresholdMB=${mi.threshold / 1048576} " +
             "rendererRecoveries=$rendererGoneRecoveries stuckReloads=$browserStuckReloads " +
             "softwareLayer=$useSoftwareLayer proxy=${if (currentSpec?.proxyUrl.isNullOrBlank()) "none" else "set"} " +
-            "url=${mainWebView?.url} stats=[$viewerStatsText] viewer=[$viewerDiagText] console=[$consoleDiagText]"
+            "url=${mainWebView?.url?.substringBefore('?')} stats=[$viewerStatsText] viewer=[$viewerDiagText] console=[$consoleDiagText]"
         lastBrowserDiag = diag
         return diag
     }
@@ -2378,7 +2412,30 @@ class AccountWebActivity : AppCompatActivity() {
                         val stuckForMs = now - browserStuckSinceMs
                         val recentOpen = lastOpenAgo in 0..25000
                         val progressing = msgProgress || (recentOpen && stuckForMs < 90000)
-                        if (!progressing && stuckForMs >= 60000) {
+                        // Instrumentation build: surface endpoint mapping
+                        // after ~30s stuck, before reload wipes the log.
+                        if (stuckForMs >= 30000 && !browserStuckDialogShown) {
+                            browserStuckDialogShown = true
+                            AlertDialog.Builder(this@AccountWebActivity)
+                                .setTitle("Viewer endpoint map")
+                                .setMessage("Tap Copy diag and paste it in chat.\n\n" + browserDiag("endpoint-map"))
+                                .setPositiveButton(AccountSessionLanguage.text("重载", "Reload")) { _, _ ->
+                                    browserStuckDialogShown = false
+                                    browserStuckReloads = 0
+                                    browserStuckSinceMs = 0L
+                                    mainWebView?.reload()
+                                }
+                                .setNegativeButton(AccountSessionLanguage.text("等待", "Wait")) { _, _ ->
+                                    browserStuckDialogShown = false
+                                    browserStuckSinceMs = 0L
+                                }
+                                .setNeutralButton("Copy diag") { _, _ ->
+                                    browserStuckDialogShown = false
+                                    browserStuckSinceMs = 0L
+                                    copyDiag()
+                                }
+                                .show()
+                        } else if (!progressing && stuckForMs >= 60000) {
                             if (browserStuckReloads < 1) {
                                 browserStuckReloads += 1
                                 browserStuckSinceMs = 0L
