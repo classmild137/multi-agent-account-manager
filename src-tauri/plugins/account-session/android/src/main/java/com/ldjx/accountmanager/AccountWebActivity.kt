@@ -574,6 +574,27 @@ class AccountWebActivity : AppCompatActivity() {
                 // segments are redacted to :id so session ids stay private.
                 const epOf = (u) => { try { const x = new URL(String(u), location.href); const path = x.pathname.split('/').map((seg) => (seg.length > 24 || /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg) || /^[A-Za-z0-9_-]{32,}$/.test(seg)) ? ':id' : seg).join('/'); const qk = Array.from(x.searchParams.keys()).slice(0, 8).join(','); return x.hostname + path + (qk ? ' ?keys=' + qk : ''); } catch (_) { return '?'; } };
                 const interesting = (u) => /browser|viewer|vnc|websock|preview|session|token|hatch|metaaivm|vm[-_/]|task/i.test(String(u));
+                // Deep map v2: dedupe-log EVERY fetch host+path (shape only)
+                // so a viewer endpoint with an unexpected name cannot hide.
+                const seenFetch = new Set();
+                const noteFetch = (m, u) => { try { const k = m + ' ' + epOf(u); if (!seenFetch.has(k) && seenFetch.size < 40) { seenFetch.add(k); push('allfetch ' + k); } } catch (_) {} };
+                // WebRTC probe: web viewer may be RTC (video element), not
+                // VNC canvas. Log state transitions only, never SDP/ICE IPs.
+                try {
+                  const OrigPC = window.RTCPeerConnection;
+                  if (typeof OrigPC === 'function') {
+                    window.RTCPeerConnection = class extends OrigPC {
+                      constructor(...a) {
+                        super(...a);
+                        push('rtc-new');
+                        this.addEventListener('iceconnectionstatechange', () => push('rtc-ice ' + this.iceConnectionState));
+                        this.addEventListener('connectionstatechange', () => push('rtc-conn ' + this.connectionState));
+                        this.addEventListener('track', (e) => push('rtc-track ' + (e.track && e.track.kind)));
+                        this.addEventListener('datachannel', (e) => push('rtc-dc ' + String(e.channel && e.channel.label || '').slice(0, 40)));
+                      }
+                    };
+                  }
+                } catch (_) {}
                 const OrigWS = window.WebSocket;
                 if (typeof OrigWS === 'function') {
                   class DiagWS extends OrigWS {
@@ -603,6 +624,7 @@ class AccountWebActivity : AppCompatActivity() {
                       const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
                       const m = String((args[1] && args[1].method) || (args[0] && args[0].method) || 'GET').toUpperCase();
                       const hit = interesting(u);
+                      noteFetch(m, u);
                       const pr = origFetch.apply(this, args);
                       if (hit) { push('fetch ' + m + ' ' + epOf(u)); pr.then((r) => push('fetch-res ' + m + ' ' + epOf(u) + ' status=' + r.status + ' ct=' + String((r.headers && r.headers.get('content-type')) || '').slice(0, 40))).catch((e) => push('fetch-err ' + m + ' ' + epOf(u) + ' ' + String(e && e.name || e).slice(0, 60))); }
                       return pr;
@@ -686,7 +708,43 @@ class AccountWebActivity : AppCompatActivity() {
                       }
                     } catch (_) { nonBlank = 'err'; }
                   }
+                  // Deep DOM/feature probe: canvas count=0 in main document
+                  // could mean iframe/shadow-DOM canvas, a <video> (WebRTC)
+                  // viewer, or component died on a missing web API.
+                  let deep = '';
+                  try {
+                    const frames = Array.from(document.querySelectorAll('iframe'));
+                    const frameInfo = frames.slice(0, 4).map((f) => { let s = '?'; try { s = epOf(f.src || ''); } catch (_) {} return s + ' ' + f.clientWidth + 'x' + f.clientHeight; }).join(',');
+                    let shadowHosts = 0, shadowCanvas = 0, shadowVideo = 0;
+                    const walk = (root, depth) => {
+                      if (depth > 4) return;
+                      for (const el of root.querySelectorAll('*')) {
+                        if (el.shadowRoot) {
+                          shadowHosts++;
+                          shadowCanvas += el.shadowRoot.querySelectorAll('canvas').length;
+                          shadowVideo += el.shadowRoot.querySelectorAll('video').length;
+                          walk(el.shadowRoot, depth + 1);
+                        }
+                      }
+                    };
+                    walk(document, 0);
+                    const videos = Array.from(document.querySelectorAll('video'));
+                    const vidInfo = videos.slice(0, 3).map((v) => v.videoWidth + 'x' + v.videoHeight + ' rs=' + v.readyState + ' paused=' + v.paused).join(',');
+                    const feat = [
+                      'VideoDecoder=' + (typeof VideoDecoder !== 'undefined'),
+                      'OffscreenCanvas=' + (typeof OffscreenCanvas !== 'undefined'),
+                      'SAB=' + (typeof SharedArrayBuffer !== 'undefined'),
+                      'COI=' + !!window.crossOriginIsolated,
+                      'WebGPU=' + !!navigator.gpu,
+                      'RTC=' + (typeof RTCPeerConnection !== 'undefined'),
+                      'MSE=' + (typeof MediaSource !== 'undefined'),
+                      'Worker=' + (typeof Worker !== 'undefined'),
+                      'Wasm=' + (typeof WebAssembly !== 'undefined'),
+                    ].join(' ');
+                    deep = 'iframes=' + frames.length + '[' + frameInfo + '] shadowHosts=' + shadowHosts + ' shadowCanvas=' + shadowCanvas + ' shadowVideo=' + shadowVideo + ' videos=' + videos.length + '[' + vidInfo + '] ' + feat;
+                  } catch (e) { deep = 'deep-err ' + String(e && e.message || e).slice(0, 80); }
                   return {
+                    deep,
                     canvasCount: canvases.length,
                     canvasW: c ? c.width : 0, canvasH: c ? c.height : 0,
                     clientW: c ? c.clientWidth : 0, clientH: c ? c.clientHeight : 0,
@@ -2394,7 +2452,8 @@ class AccountWebActivity : AppCompatActivity() {
                                 "count=${pr.optInt("canvasCount")} dpr=${pr.optDouble("dpr", 1.0)} vis=${pr.optString("visibility")} " +
                                 "inner=${pr.optInt("innerW")}x${pr.optInt("innerH")} nonBlank=$nonBlank raf=${pr.optLong("raf")} " +
                                 "wsNew=${pr.optLong("wsNew")} wsOpen=${pr.optLong("wsOpen")} wsMsg=$wsMsg wsBytes=${pr.optLong("wsBytes")} " +
-                                "lastOpenAgoMs=$lastOpenAgo lastMsgAgoMs=${pr.optLong("lastMsgAgoMs", -1L)}"
+                                "lastOpenAgoMs=$lastOpenAgo lastMsgAgoMs=${pr.optLong("lastMsgAgoMs", -1L)} " +
+                                "deep=[${pr.optString("deep")}]"
                         }
                     } catch (_: Throwable) {
                     }
