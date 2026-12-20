@@ -628,6 +628,11 @@ class AccountWebActivity : AppCompatActivity() {
                 console.error = (...a) => { push('console.error ' + serArgs(a)); return origErr(...a); };
                 window.addEventListener('error', (e) => push('window.error ' + redact(e.message || '').slice(0, 160) + (e.error ? ' ' + serVal(e.error, 0) : '')));
                 window.addEventListener('unhandledrejection', (e) => push('unhandled ' + serVal(e.reason, 0)));
+                const htmlSnap = (tag) => { try { const de = document.documentElement; const mv = document.querySelector('meta[name=viewport]'); (window.__maamHtmlSnaps = window.__maamHtmlSnaps || []).push(tag + '@' + Math.round(performance.now()) + 'ms lang=' + de.getAttribute('lang') + ' class=' + String(de.className).slice(0, 50) + ' style=' + String(de.getAttribute('style') || '').slice(0, 60) + ' mv=' + (mv ? String(mv.getAttribute('content') || '').slice(0, 50) : 'none') + ' dark=' + matchMedia('(prefers-color-scheme: dark)').matches); } catch (_) {} };
+                htmlSnap('start');
+                document.addEventListener('DOMContentLoaded', () => htmlSnap('dcl'));
+                setTimeout(() => htmlSnap('t2s'), 2000);
+                setTimeout(() => htmlSnap('t8s'), 8000);
                 const rafLoop = () => { stats.raf++; requestAnimationFrame(rafLoop); };
                 requestAnimationFrame(rafLoop);
                 // Canvas/viewport fix, scoped to muse.ai viewer: official
@@ -699,7 +704,7 @@ class AccountWebActivity : AppCompatActivity() {
                       'Wasm=' + (typeof WebAssembly !== 'undefined'),
                     ].join(' ');
                     const htmlAttrs = (() => { try { const de = document.documentElement; const attrs = Array.from(de.attributes).map((a) => a.name + '=' + String(a.value).slice(0, 60)).join(' '); const mv = document.querySelector('meta[name=viewport]'); return 'html=[' + attrs + '] bodyClass=' + String(document.body ? document.body.className : '').slice(0, 80) + ' metaViewport=' + (mv ? String(mv.getAttribute('content') || '').slice(0, 60) : 'none') + ' lang=' + navigator.language + ' tz=' + (Intl.DateTimeFormat().resolvedOptions().timeZone || '?') + ' dark=' + matchMedia('(prefers-color-scheme: dark)').matches; } catch (_) { return 'html=[?]'; } })();
-                    const env = htmlAttrs + ' ua=' + String(navigator.userAgent || '').slice(0, 110) + ' uaMobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'na') + ' platform=' + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform) + ' pointerFine=' + matchMedia('(pointer:fine)').matches + ' hover=' + matchMedia('(hover:hover)').matches + ' touch=' + navigator.maxTouchPoints + ' shadow=[' + shadowInfo.join('|') + ']';
+                    const env = htmlAttrs + ' ua=' + String(navigator.userAgent || '').slice(0, 110) + ' uaMobile=' + (navigator.userAgentData ? navigator.userAgentData.mobile : 'na') + ' platform=' + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform) + ' pointerFine=' + matchMedia('(pointer:fine)').matches + ' hover=' + matchMedia('(hover:hover)').matches + ' touch=' + navigator.maxTouchPoints + ' snaps=[' + (window.__maamHtmlSnaps || []).join(' | ') + '] shadow=[' + shadowInfo.join('|') + ']';
                     deep = 'iframes=' + frames.length + '[' + frameInfo + '] shadowHosts=' + shadowHosts + ' shadowCanvas=' + shadowCanvas + ' shadowVideo=' + shadowVideo + ' videos=' + videos.length + '[' + vidInfo + '] ' + feat + ' ' + env;
                   } catch (e) { deep = 'deep-err ' + String(e && e.message || e).slice(0, 80); }
                   return {
@@ -873,7 +878,7 @@ class AccountWebActivity : AppCompatActivity() {
         // BEFORE quota/diag scripts so page JS never sees mobile env.
         private const val DESKTOP_VIEWER_SCRIPT = """
             (() => { try {
-              if (window.__maamDesktopViewer4) return; window.__maamDesktopViewer4 = true;
+              if (window.__maamDesktopViewer5) return; window.__maamDesktopViewer5 = true;
               const W = 1280, H = 800;
               const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true, enumerable: true }); return true; } catch (_) { return false; } };
               const uaData = {
@@ -908,6 +913,8 @@ class AccountWebActivity : AppCompatActivity() {
                 const s = String(q);
                 const fake = (matches) => ({ matches, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false });
                 try {
+                  if (/prefers-color-scheme:\s*dark/.test(s)) return fake(true);
+                  if (/prefers-color-scheme:\s*light/.test(s)) return fake(false);
                   if (/pointer:\s*fine|hover:\s*hover|any-pointer:\s*fine|any-hover:\s*hover/.test(s)) return fake(true);
                   if (/pointer:\s*coarse|hover:\s*none/.test(s)) return fake(false);
                   let m = s.match(/min-width:\s*(\d+)px/); if (m) return fake(W >= +m[1]);
@@ -1510,7 +1517,7 @@ class AccountWebActivity : AppCompatActivity() {
             applyAndroidProxyIfNeeded(spec) {}
         }
         mainWebView?.onResume()
-        if (spec != null) mainWebView?.let { applyDesktopScale(it, spec); enforceDesktopLayoutWidth(it, spec) }
+        if (spec != null) mainWebView?.let { applyDesktopScale(it, spec) }
         popupWebView?.onResume()
         mainWebView?.resumeTimers()
         if (mainInputEnabled) {
@@ -2024,7 +2031,6 @@ class AccountWebActivity : AppCompatActivity() {
                         cm.flush()
                     }
                     view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null)
-                    enforceDesktopLayoutWidth(view, spec)
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
                         view.evaluateJavascript(bridgeJs, null)
@@ -2174,7 +2180,6 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                         applyDesktopScale(created, spec)
                         created.onResume()
-                        enforceDesktopLayoutWidth(created, spec)
                         spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
                             created.evaluateJavascript(tzScript, null)
                         }
@@ -2942,35 +2947,6 @@ class AccountWebActivity : AppCompatActivity() {
         } else {
             wv.setInitialScale(0)
         }
-    }
-
-    // Post-hydration layout-width enforcement for parked/restored pages
-    // (no reload happens there). Runs after onPageFinished / in watchdog,
-    // never pre-hydration (that caused React #418).
-    private fun enforceDesktopLayoutWidth(wv: WebView, spec: AndroidAccountSessionSpec) {
-        if (!desktopViewerEnabled(spec)) return
-        // Delay past React hydration: mutating Next-managed <meta viewport>
-        // while hydration is still pending can itself trigger React #418
-        // (diag 21:14, inner=1280 ok but #418 returned). Layout width is
-        // already 1280 from setInitialScale on fresh loads; this only
-        // rescues parked/restored pages, where a few seconds is fine.
-        uiHandler.postDelayed({
-            if (!isDestroyed && !isFinishing && desktopViewerEnabled(spec)) {
-                enforceDesktopLayoutWidthNow(wv, spec)
-            }
-        }, 4000)
-    }
-
-    private fun enforceDesktopLayoutWidthNow(wv: WebView, spec: AndroidAccountSessionSpec) {
-        val dm = resources.displayMetrics
-        val cssW = dm.widthPixels / dm.density
-        val initScale = cssW / 1280f
-        wv.evaluateJavascript(
-            "(function(){try{if(window.innerWidth>=1000)return;var m=document.querySelector('meta[name=viewport]');" +
-                "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
-                "m.setAttribute('content','width=1280, initial-scale=$initScale');}catch(e){}})()",
-            null,
-        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
