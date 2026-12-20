@@ -45,6 +45,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,6 +83,7 @@ class AccountWebActivity : AppCompatActivity() {
     private lateinit var backBtn: Button
     private lateinit var refreshBtn: Button
     private lateinit var desktopBtn: Button
+    private lateinit var reconnectViewerBtn: Button
     private lateinit var closePopupBtn: Button
     private lateinit var mainWebContainer: FrameLayout
     private lateinit var loadingView: ProgressBar
@@ -878,7 +880,7 @@ class AccountWebActivity : AppCompatActivity() {
         // BEFORE quota/diag scripts so page JS never sees mobile env.
         private const val DESKTOP_VIEWER_SCRIPT = """
             (() => { try {
-              if (window.__maamDesktopViewer5) return; window.__maamDesktopViewer5 = true;
+              if (window.__maamDesktopViewer6) return; window.__maamDesktopViewer6 = true;
               const W = 1280, H = 800;
               const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true, enumerable: true }); return true; } catch (_) { return false; } };
               const uaData = {
@@ -1643,8 +1645,15 @@ class AccountWebActivity : AppCompatActivity() {
                 }
             }
         }
+        reconnectViewerBtn = Button(this).apply {
+            text = "Reconnect viewer"
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener { reconnectViewer() }
+        }
         topBar.addView(backBtn)
         topBar.addView(headerTitleView)
+        topBar.addView(reconnectViewerBtn)
         topBar.addView(desktopBtn)
         topBar.addView(refreshBtn)
 
@@ -2180,14 +2189,27 @@ class AccountWebActivity : AppCompatActivity() {
                         }
                         applyDesktopScale(created, spec)
                         created.onResume()
-                        spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
-                            created.evaluateJavascript(tzScript, null)
+                        if (desktopViewerEnabled(spec)) {
+                            // Parked-page restore does not navigate, so
+                            // setInitialScale never applies and innerWidth
+                            // falls back to 527 (diag 21:57). Force a
+                            // reload on entering the account so the 1280
+                            // desktop layout is reliable. React #418 is
+                            // treated as non-blocking: the viewer panel
+                            // and video element mounted with it present,
+                            // and session-prep errors are captured
+                            // separately by the passive diag.
+                            created.reload()
+                        } else {
+                            spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
+                                created.evaluateJavascript(tzScript, null)
+                            }
+                            spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                                created.evaluateJavascript(bridgeJs, null)
+                            }
+                            committedAuthority = Uri.parse(restoredUrl).encodedAuthority
+                            AccountSessionCoordinator.emitPageCommitVisible(spec, restoredUrl)
                         }
-                        spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
-                            created.evaluateJavascript(bridgeJs, null)
-                        }
-                        committedAuthority = Uri.parse(restoredUrl).encodedAuthority
-                        AccountSessionCoordinator.emitPageCommitVisible(spec, restoredUrl)
                     }
                 }
             }
@@ -2430,6 +2452,47 @@ class AccountWebActivity : AppCompatActivity() {
         val spec = currentSpec
         desktopBtn.visibility = if (spec != null && isMuseSpec(spec)) View.VISIBLE else View.GONE
         desktopBtn.text = if (spec != null && desktopViewerEnabled(spec)) "Desktop: On" else "Desktop: Off"
+        if (::reconnectViewerBtn.isInitialized) {
+            reconnectViewerBtn.visibility = desktopBtn.visibility
+        }
+    }
+
+    // One tap instead of hunting the small desktop-layout buttons:
+    // click the page's own Reconnect / Open preview control. Passive
+    // diag still captures any session-preparation error that follows.
+    private fun reconnectViewer() {
+        val wv = mainWebView ?: return
+        browserStuckSinceMs = 0L
+        browserStuckDialogShown = false
+        val js = """
+            (function(){
+              var wanted=['Reconnect','Open preview','Reopen browser'];
+              var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
+              for (var w=0; w<wanted.length; w++) {
+                for (var i=0; i<els.length; i++) {
+                  var t=(els[i].innerText||els[i].textContent||'').trim();
+                  var r=els[i].getBoundingClientRect();
+                  if (t.indexOf(wanted[w])===0 && r.width>0 && r.height>0 && !els[i].disabled) {
+                    els[i].scrollIntoView({block:'center'});
+                    els[i].click();
+                    return wanted[w];
+                  }
+                }
+              }
+              return '';
+            })()
+        """.trimIndent()
+        wv.evaluateJavascript(js) { raw ->
+            val clicked = raw?.trim('"').orEmpty()
+            val msg = if (clicked.isNotBlank() && clicked != "null") {
+                "Clicked: $clicked"
+            } else {
+                "No Reconnect/Open preview button on page"
+            }
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun revealCommittedSession(switchSeq: Long, viewInstanceId: Long, title: String) {
