@@ -909,23 +909,65 @@ class AccountWebActivity : AppCompatActivity() {
         // site's own posture, not WebView stripping.
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+        // Desktop spoof v2: define on PROTOTYPES (instance defineProperty
+        // silently fails for navigator props in WebView, diag showed
+        // uaMobile=true platform=Android). Runs as document-start script
+        // BEFORE quota/diag scripts so page JS never sees mobile env.
         private const val DESKTOP_VIEWER_SCRIPT = """
             (() => { try {
-              if (window.__maamDesktopViewer) return; window.__maamDesktopViewer = true;
-              const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true }); } catch (_) {} };
-              def(navigator, 'maxTouchPoints', 0);
-              def(navigator, 'platform', 'Win32');
-              try { if (navigator.userAgentData) { def(navigator.userAgentData, 'mobile', false); def(navigator.userAgentData, 'platform', 'Windows'); } } catch (_) {}
+              if (window.__maamDesktopViewer2) return; window.__maamDesktopViewer2 = true;
+              const W = 1280, H = 800;
+              const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true, enumerable: true }); return true; } catch (_) { return false; } };
+              const uaData = {
+                brands: [{ brand: 'Chromium', version: '142' }, { brand: 'Google Chrome', version: '142' }, { brand: 'Not_A Brand', version: '99' }],
+                mobile: false, platform: 'Windows',
+                getHighEntropyValues: (hints) => Promise.resolve({
+                  architecture: 'x86', bitness: '64', brands: uaData.brands,
+                  fullVersionList: [{ brand: 'Chromium', version: '142.0.0.0' }, { brand: 'Google Chrome', version: '142.0.0.0' }, { brand: 'Not_A Brand', version: '99.0.0.0' }],
+                  mobile: false, model: '', platform: 'Windows', platformVersion: '15.0.0',
+                  uaFullVersion: '142.0.0.0', wow64: false,
+                }),
+                toJSON: () => ({ brands: uaData.brands, mobile: false, platform: 'Windows' }),
+              };
+              const navProps = {
+                maxTouchPoints: 0, platform: 'Win32', vendor: 'Google Inc.',
+                userAgentData: uaData,
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+                appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+              };
+              for (const [k, v] of Object.entries(navProps)) {
+                if (!def(Object.getPrototypeOf(navigator), k, v)) def(navigator, k, v);
+              }
+              try { if (window.Navigator && Navigator.prototype) for (const [k, v] of Object.entries(navProps)) def(Navigator.prototype, k, v); } catch (_) {}
+              const scrProps = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24, pixelDepth: 24 };
+              for (const [k, v] of Object.entries(scrProps)) {
+                if (!def(Object.getPrototypeOf(screen), k, v)) def(screen, k, v);
+              }
+              def(window, 'devicePixelRatio', 1);
+              def(window, 'outerWidth', W); def(window, 'outerHeight', H);
               const origMM = window.matchMedia.bind(window);
               window.matchMedia = (q) => {
-                const r = origMM(q);
+                const s = String(q);
+                const fake = (matches) => ({ matches, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false });
                 try {
-                  const s = String(q);
-                  if (/pointer:\s*fine|hover:\s*hover|any-pointer:\s*fine|any-hover:\s*hover/.test(s)) return { matches: true, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
-                  if (/pointer:\s*coarse|hover:\s*none/.test(s)) return { matches: false, media: s, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
+                  if (/pointer:\s*fine|hover:\s*hover|any-pointer:\s*fine|any-hover:\s*hover/.test(s)) return fake(true);
+                  if (/pointer:\s*coarse|hover:\s*none/.test(s)) return fake(false);
+                  let m = s.match(/min-width:\s*(\d+)px/); if (m) return fake(W >= +m[1]);
+                  m = s.match(/max-width:\s*(\d+)px/); if (m) return fake(W <= +m[1]);
+                  m = s.match(/min-height:\s*(\d+)px/); if (m) return fake(H >= +m[1]);
+                  m = s.match(/max-height:\s*(\d+)px/); if (m) return fake(H <= +m[1]);
                 } catch (_) {}
-                return r;
+                return origMM(q);
               };
+              // Force desktop layout viewport even if page meta says device-width.
+              const fixMeta = () => { try {
+                let meta = document.querySelector('meta[name="viewport"]');
+                if (!meta && document.head) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
+                if (meta) meta.setAttribute('content', 'width=' + W + ', initial-scale=1');
+              } catch (_) {} };
+              fixMeta();
+              try { document.addEventListener('DOMContentLoaded', fixMeta); } catch (_) {}
+              try { new MutationObserver(fixMeta).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
             } catch (_) {} })();
         """
 
@@ -2873,6 +2915,15 @@ class AccountWebActivity : AppCompatActivity() {
                     }
                 }
             }
+            if (!isPopup && desktopViewerEnabled(spec) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        DESKTOP_VIEWER_SCRIPT,
+                        setOf("https://muse.ai", "https://*.muse.ai"),
+                    )
+                }
+            }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(
@@ -2888,15 +2939,6 @@ class AccountWebActivity : AppCompatActivity() {
                             "https://manus.im",
                             "https://*.manus.im",
                         ),
-                    )
-                }
-            }
-            if (!isPopup && desktopViewerEnabled(spec) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                runCatching {
-                    WebViewCompat.addDocumentStartJavaScript(
-                        wv,
-                        DESKTOP_VIEWER_SCRIPT,
-                        setOf("https://muse.ai", "https://*.muse.ai"),
                     )
                 }
             }
@@ -2934,7 +2976,15 @@ class AccountWebActivity : AppCompatActivity() {
         }.getOrDefault(false)
         if (isMuseAccount && !isPopup) useSoftwareLayer = true
         wv.setLayerType(if (useSoftwareLayer && !isPopup) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
-        wv.setInitialScale(0)
+        // Desktop viewer: scale so CSS innerWidth ~= 1280 (diag was 527).
+        if (!isPopup && desktopViewerEnabled(spec)) {
+            val dm = resources.displayMetrics
+            val cssW = dm.widthPixels / dm.density
+            val scale = (cssW / 1280f * 100f).toInt().coerceIn(25, 100)
+            wv.setInitialScale(scale)
+        } else {
+            wv.setInitialScale(0)
+        }
         if (!isPopup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
         }
