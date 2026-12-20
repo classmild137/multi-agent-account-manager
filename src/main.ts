@@ -9706,6 +9706,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   )
             }</div>
           ` : ""}
+          ${supportsProxy && !creating ? `
+            <label class="modal-desc" for="modal-own-node-input">Own node for this account (VLESS / VMess / VPS SSH)</label>
+            <div class="proxy-input-row">
+              <input id="modal-own-node-input" class="modal-input" maxlength="4096" placeholder="vless://… or vmess://… or ssh://user:pass@vps:22" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+              <button id="modal-own-node-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting ? "disabled" : ""}>Apply to this account</button>
+            </div>
+            <div class="modal-hint">Route picker: leave proxy empty = Direct · paste Webshare host:port:user:pass above = Webshare proxy · own node here = VLESS/VMess/VPS for this account only · or pick a shared pool. Switching account switches its route. Use Test for status + exit IP.</div>
+          ` : ""}
           <label class="modal-desc" for="modal-timezone-input">${tHtml("自定义时区（留空跟随系统）")}</label>
           <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
           <div class="preset-chips">
@@ -11087,6 +11095,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card proxy-pool-modal">
           <div class="modal-title">${ppModal.createOnly ? tHtml("新建代理池") : tHtml("路由器代理池（多对多绑定）")}</div>
+          <div class="modal-hint">Connection panel: ${pools.length} pool(s) · ${pools.reduce((a,pl)=>a+(pl.subscriptionNodes??[]).filter(n=>n.enabled).length+pl.proxies.length,0)} route(s) · per-account route, status and exit IP via Test.</div>
           ${
             isDesktop
               ? `
@@ -11180,7 +11189,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   activeTab === "sub"
                     ? `
                       <div class="sync-inline-row">
-                        <input id="pool-sub-url-input" class="modal-input" maxlength="2048" placeholder="${tHtml("粘贴机场订阅链接（Clash / Base64）或 vless:// / ss:// 节点链接")}" value="${escapeHtml(ppModal.subUrlDraft)}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""} />
+                        <input id="pool-sub-url-input" class="modal-input" maxlength="2048" placeholder="Subscription URL or vless:// vmess:// ssh:// (VPS) node link" value="${escapeHtml(ppModal.subUrlDraft)}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""} />
                         <button id="pool-sub-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${subFetching ? t("解析中...") : t("拉取解析")}</button>
                       </div>
                       ${
@@ -11217,12 +11226,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               }
                             </div>
                           `
-                          : `<div class="modal-hint">${tHtml("支持 vmess / vless / ss / trojan / hysteria2 / tuic / anytls。仅监听本机随机端口供绑定账号使用，不改系统代理。")}</div>`
+                          : `<div class="modal-hint">Supports VMess, VLESS (TLS/REALITY), VPS SSH, SS, Trojan, Hysteria2, TUIC, AnyTLS. Local port only, system proxy untouched. XHTTP/QUIC links are rejected with a reason.</div>`
                       }
                     `
                     : `
                       <textarea id="pool-proxies-input" class="modal-input pool-textarea" rows="4" placeholder="http://{account}:TOKEN@127.0.0.1:2260&#10;https://user:pass@proxy.example.com:8443&#10;http://127.0.0.1:17891-17895&#10;socks5://user:pass@1.2.3.4:1080" spellcheck="false" ${saving ? "disabled" : ""}>${escapeHtml(ppModal.proxiesDraft)}</textarea>
-                      <div class="modal-hint">${tHtml("支持纯动态入口（如 socks5://user:pass@host:1000）及模板占位符：{0}（按账号粘性会话，可一键换 IP）、{1}（按连接随机换 IP）", "<code>{session}</code>", "<code>{rand}</code>")}</div>
+                      <div class="modal-hint">Webshare format supported: host:port:user:pass (one per line), plus http/socks5 URLs and {session}/{rand} templates.</div>
                       ${
                         ppModal.testResults && ppModal.testResults.length > 0
                           ? `<div class="pool-test-list">
@@ -24149,6 +24158,42 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal === currentModal) {
         render();
       }
+    }
+  });
+
+  document.querySelector("#modal-own-node-btn")?.addEventListener("click", async () => {
+    const currentModal = modal;
+    if (currentModal.kind !== "rename" || currentModal.saving || currentModal.proxyTesting) return;
+    const input = document.querySelector<HTMLInputElement>("#modal-own-node-input");
+    const link = input?.value.trim() ?? "";
+    if (!link) { currentModal.error = "Paste a vless://, vmess:// or ssh:// node link first."; render(); return; }
+    currentModal.proxyTesting = true; currentModal.error = undefined; render();
+    try {
+      const nodes = await invoke<SubscriptionNode[]>("fetch_subscription_nodes", { source: link });
+      if (!nodes.length) throw new Error("No usable node in that link.");
+      const ownId = `own-${currentModal.account.uuid}`;
+      const ok = await callCommand("save_proxy_pool", {
+        id: ownId,
+        name: `Own node · ${currentModal.account.alias || currentModal.account.uuid.slice(0, 8)}`,
+        rawProxies: [],
+        timezone: null,
+        accountKeys: [{ providerId: currentModal.account.providerId, uuid: currentModal.account.uuid }],
+        subscriptionUrl: null,
+        nodeFilter: null,
+        subscriptionNodes: nodes.map((n) => ({ ...n, enabled: true })),
+        bypassTun: true,
+        dynamicRotating: false,
+        enableIpv6: false,
+      });
+      if (!ok) throw new Error("Could not save the own-node route.");
+      currentModal.proxyPoolIdDraft = ownId;
+      currentModal.proxyPoolNodeIdDraft = nodes[0].id;
+      currentModal.proxyTestResult = { ok: true, latencyMs: 0, message: `Own ${nodes[0].protocol.toUpperCase()} node applied to this account only: ${nodes[0].name}. Tap Test for status + exit IP.` } as ProxyTestResult;
+    } catch (err) {
+      currentModal.error = String(err);
+    } finally {
+      currentModal.proxyTesting = false;
+      if (modal === currentModal) render();
     }
   });
 

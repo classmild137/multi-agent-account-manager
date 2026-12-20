@@ -671,6 +671,20 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
       }
       Some(make_node("vless", name, server, port, Value::Object(out)))
     }
+    "ssh" => {
+      // VPS SSH tunnel node: ssh://user:password@host:22#Name
+      let user = percent_decode(parsed.username());
+      if user.is_empty() { return None; }
+      let mut out = serde_json::Map::new();
+      out.insert("type".to_string(), json!("ssh"));
+      out.insert("server".to_string(), json!(server));
+      out.insert("server_port".to_string(), json!(port));
+      out.insert("user".to_string(), json!(user));
+      if let Some(pass) = parsed.password() {
+        out.insert("password".to_string(), json!(percent_decode(pass)));
+      }
+      Some(make_node("ssh", name, server, port, Value::Object(out)))
+    }
     "trojan" => {
       let password = obj.get("password").and_then(val_as_str)?;
       let sni = obj
@@ -855,12 +869,68 @@ fn parse_query_map(url: &Url) -> std::collections::HashMap<String, String> {
     .collect()
 }
 
+
+fn parse_vmess_uri_form(line: &str) -> Option<SubscriptionNode> {
+  let parsed = Url::parse(line).ok()?;
+  let uuid = percent_decode(parsed.username());
+  if uuid.is_empty() { return None; }
+  let server = parsed.host_str()?.trim_matches(['[', ']']).to_string();
+  let port = parsed.port().filter(|p| *p > 0)?;
+  let q = parse_query_map(&parsed);
+  let name = parsed.fragment().map(percent_decode).filter(|s| !s.is_empty())
+    .unwrap_or_else(|| format!("{server}:{port}"));
+  let sec = q.get("security").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+  let tls_enabled = sec == "tls" || sec == "reality";
+  let sni = q.get("sni").or_else(|| q.get("host")).cloned().filter(|s| !s.is_empty());
+  let insecure = q.get("insecure").or_else(|| q.get("allowinsecure"))
+    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+  let mut out = serde_json::Map::new();
+  out.insert("type".to_string(), json!("vmess"));
+  out.insert("server".to_string(), json!(server));
+  out.insert("server_port".to_string(), json!(port));
+  out.insert("uuid".to_string(), json!(uuid));
+  out.insert("security".to_string(), json!(normalize_vmess_security(q.get("encryption").map(String::as_str).unwrap_or("auto"))));
+  out.insert("alter_id".to_string(), json!(q.get("alterid").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0)));
+  if let Some(tls) = build_tls_object(tls_enabled, sni, insecure, Vec::new(), q.get("fp").cloned(), None, None) {
+    out.insert("tls".to_string(), tls);
+  }
+  if let Some(tr) = build_transport_object(q.get("type").map(String::as_str), q.get("path").cloned(), q.get("host").cloned(), q.get("servicename").cloned()) {
+    out.insert("transport".to_string(), tr);
+  }
+  Some(make_node("vmess", name, server, port, Value::Object(out)))
+}
+
+/// Human reason a node link cannot be used, for clear import errors.
+fn unsupported_node_reason(line: &str) -> Option<String> {
+  let lower = line.to_ascii_lowercase();
+  for (needle, label) in [
+    ("type=xhttp", "XHTTP transport"),
+    ("type=quic", "QUIC transport"),
+    ("type=kcp", "mKCP transport"),
+    ("headertype=http", "TCP HTTP-header camouflage"),
+  ] {
+    if lower.contains(needle) {
+      return Some(format!("{label} is not supported by the sing-box core yet"));
+    }
+  }
+  if lower.starts_with("vless://") && !lower.contains("security=tls") && !lower.contains("security=reality") {
+    return Some("VLESS without TLS/REALITY is rejected for safety".to_string());
+  }
+  None
+}
+
 fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
   let line = raw_line.trim();
   if line.is_empty() || line.starts_with('#') {
     return None;
   }
   if let Some(rest) = line.strip_prefix("vmess://") {
+    // Modern vmess://uuid@host:port?query form (no base64 JSON body).
+    if rest.contains('@') {
+      if let Some(node) = parse_vmess_uri_form(line) {
+        return Some(node);
+      }
+    }
     let decoded = decode_base64_flexible(rest)?;
     let v: Value = serde_json::from_str(&decoded).ok()?;
     let server = v
@@ -985,6 +1055,7 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
     .port_or_known_default()
     .or_else(|| match scheme.as_str() {
       "anytls" | "trojan" | "hysteria2" | "hy2" | "tuic" => Some(443),
+      "ssh" => Some(22),
       _ => None,
     })?;
   let name = parsed
@@ -1246,6 +1317,7 @@ pub fn parse_subscription_content(raw: &str) -> Result<Vec<SubscriptionNode>, St
               | "anytls"
               | "socks"
               | "http"
+              | "ssh"
           ) {
             continue;
           }
@@ -1330,6 +1402,12 @@ pub fn parse_subscription_content(raw: &str) -> Result<Vec<SubscriptionNode>, St
   }
 
   if nodes.is_empty() {
+    let reasons: Vec<String> = candidate_text.lines()
+      .filter_map(|l| unsupported_node_reason(l.trim()))
+      .collect();
+    if !reasons.is_empty() {
+      return Err(format!("No usable node: {}", reasons.join("; ")));
+    }
     return Err("未能从订阅内容中解析出支持的节点（支持 Clash YAML / Base64 URI / sing-box JSON）".to_string());
   }
   Ok(nodes)
@@ -3846,5 +3924,26 @@ default            192.168.1.1        UGScIg                en0
     assert_eq!(picked.len(), 50);
     assert!(picked.iter().any(|n| n.id == "node_45"));
     assert_eq!(picked[0].id, "node_45");
+  }
+
+  #[test]
+  fn parse_ssh_vps_and_modern_vmess_nodes() {
+    let nodes = super::parse_subscription_content(
+      "ssh://root:secret@vps.example.com:2222#My-VPS\nvmess://11111111-2222-3333-4444-555555555555@vm.example.com:443?security=tls&type=ws&path=%2Fws&host=vm.example.com#VM-WS",
+    ).expect("nodes");
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].protocol, "ssh");
+    assert_eq!(nodes[0].outbound["type"], "ssh");
+    assert_eq!(nodes[0].outbound["user"], "root");
+    assert_eq!(nodes[1].protocol, "vmess");
+    assert_eq!(nodes[1].outbound["transport"]["type"], "ws");
+  }
+
+  #[test]
+  fn unsupported_transport_gives_reason() {
+    let err = super::parse_subscription_content(
+      "vless://11111111-2222-3333-4444-555555555555@x.example.com:443?security=tls&type=xhttp#X",
+    ).unwrap_err();
+    assert!(err.contains("XHTTP"), "{err}");
   }
 }
