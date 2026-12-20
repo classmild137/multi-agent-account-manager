@@ -968,10 +968,8 @@ public class BlackBoxCore extends ClientConfiguration {
         
         
         initVpnService();
-        if (!(sLazyMainInit && isMainProcess())) {
-            HookManager.get().init();
-            mLazyInitialized = true;
-        }
+        HookManager.get().init();
+        mLazyInitialized = true;
     }
 
     public void doCreate() {

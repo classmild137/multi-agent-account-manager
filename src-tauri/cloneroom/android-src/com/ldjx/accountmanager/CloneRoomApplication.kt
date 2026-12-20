@@ -16,11 +16,9 @@ class CloneRoomApplication : Application() {
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
         if (base == null) return
-        // Perf: main process stays light; container init deferred to first
-        // CloneRoom open. Server/BAppClient processes init normally.
-        val proc = android.app.Application.getProcessName()
-        val isMain = proc == null || proc == base.packageName
-        BlackBoxCore.setLazyMainInit(isMain)
+        // NOTE: lazy main-process init was tried for perf and caused force
+        // close on open (2026-12-20); Bcore requires full init at boot.
+        BlackBoxCore.setLazyMainInit(false)
         try {
             BlackBoxCore.get().closeCodeInit()
         } catch (t: Throwable) {
@@ -55,16 +53,11 @@ class CloneRoomApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val proc = android.app.Application.getProcessName()
-        if (proc != null && proc != packageName) {
-            try {
-                BlackBoxCore.get().doCreate()
-            } catch (t: Throwable) {
-                Log.e(TAG, "BlackBoxCore.doCreate failed", t)
-            }
+        try {
+            BlackBoxCore.get().doCreate()
+        } catch (t: Throwable) {
+            Log.e(TAG, "BlackBoxCore.doCreate failed", t)
         }
-        // Main process: doCreate deferred to CloneRoomActivity (ensureLazyInit)
-        // so cold start / account list does not spin up container services.
     }
 
     companion object {
