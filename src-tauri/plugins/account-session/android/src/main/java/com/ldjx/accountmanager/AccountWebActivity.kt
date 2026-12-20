@@ -664,6 +664,11 @@ class AccountWebActivity : AppCompatActivity() {
                     const t = (document.body && document.body.innerText) || '';
                     const viewerish = /Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser/.test(t);
                     if (!viewerish) return;
+                    // Viewer may be a <video> (diag 20:22: 480x480 rs=1):
+                    // nudge playback, muted autoplay is allowed.
+                    for (const v of document.querySelectorAll('video')) {
+                      try { if (v.paused) { v.muted = true; const pr = v.play(); if (pr) pr.catch(() => {}); } } catch (_) {}
+                    }
                     const canvases = Array.from(document.querySelectorAll('canvas'));
                     if (!canvases.length) return;
                     canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
@@ -690,7 +695,6 @@ class AccountWebActivity : AppCompatActivity() {
                 };
                 window.__maamFixViewerCanvas = fixCanvas;
                 setInterval(fixCanvas, 1500);
-                try { new MutationObserver(() => fixCanvas()).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
                 window.__maamViewerProbe = () => {
                   const canvases = Array.from(document.querySelectorAll('canvas'));
                   canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
@@ -731,7 +735,7 @@ class AccountWebActivity : AppCompatActivity() {
                     };
                     walk(document, 0);
                     const videos = Array.from(document.querySelectorAll('video'));
-                    const vidInfo = videos.slice(0, 3).map((v) => v.videoWidth + 'x' + v.videoHeight + ' rs=' + v.readyState + ' paused=' + v.paused).join(',');
+                    const vidInfo = videos.slice(0, 3).map((v) => v.videoWidth + 'x' + v.videoHeight + ' rs=' + v.readyState + ' paused=' + v.paused + ' ct=' + (v.currentTime||0).toFixed(1) + ' dur=' + (isFinite(v.duration)?v.duration.toFixed(1):'inf') + ' srcObj=' + !!v.srcObject + ' src=' + String(v.currentSrc||'').slice(0,60) + ' muted=' + v.muted + ' client=' + v.clientWidth + 'x' + v.clientHeight).join(',');
                     const feat = [
                       'VideoDecoder=' + (typeof VideoDecoder !== 'undefined'),
                       'OffscreenCanvas=' + (typeof OffscreenCanvas !== 'undefined'),
@@ -915,7 +919,7 @@ class AccountWebActivity : AppCompatActivity() {
         // BEFORE quota/diag scripts so page JS never sees mobile env.
         private const val DESKTOP_VIEWER_SCRIPT = """
             (() => { try {
-              if (window.__maamDesktopViewer2) return; window.__maamDesktopViewer2 = true;
+              if (window.__maamDesktopViewer3) return; window.__maamDesktopViewer3 = true;
               const W = 1280, H = 800;
               const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true, enumerable: true }); return true; } catch (_) { return false; } };
               const uaData = {
@@ -959,15 +963,10 @@ class AccountWebActivity : AppCompatActivity() {
                 } catch (_) {}
                 return origMM(q);
               };
-              // Force desktop layout viewport even if page meta says device-width.
-              const fixMeta = () => { try {
-                let meta = document.querySelector('meta[name="viewport"]');
-                if (!meta && document.head) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
-                if (meta) meta.setAttribute('content', 'width=' + W + ', initial-scale=1');
-              } catch (_) {} };
-              fixMeta();
-              try { document.addEventListener('DOMContentLoaded', fixMeta); } catch (_) {}
-              try { new MutationObserver(fixMeta).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+              // v3: NEVER touch DOM before React hydration. v2 rewrote the
+              // viewport meta via MutationObserver -> React #418 hydration
+              // mismatch (diag 20:22) which can kill viewer mount. Layout
+              // width 1280 already comes from native setInitialScale.
             } catch (_) {} })();
         """
 
