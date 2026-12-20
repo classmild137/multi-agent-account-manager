@@ -568,90 +568,59 @@ class AccountWebActivity : AppCompatActivity() {
                 window.__maamViewerDiagInstalled = true;
                 const log = window.__maamViewerDiag = [];
                 const stats = window.__maamViewerStats = { wsNew: 0, wsOpen: 0, wsMsg: 0, wsBytes: 0, lastOpenAt: 0, lastMsgAt: 0, raf: 0 };
-                const push = (s) => { try { log.push(String(s).slice(0, 220)); if (log.length > 60) log.shift(); } catch (_) {} };
+                const push = (s) => { try { log.push(String(s).slice(0, 700)); if (log.length > 60) log.shift(); } catch (_) {} };
                 const hostOf = (u) => { try { return new URL(String(u), location.href).hostname; } catch (_) { return '?'; } };
                 // Endpoint mapping: host + path shape + query KEY names only.
                 // Never values/tokens/cookies/bodies. Long/id-like path
                 // segments are redacted to :id so session ids stay private.
                 const epOf = (u) => { try { const x = new URL(String(u), location.href); const path = x.pathname.split('/').map((seg) => (seg.length > 24 || /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg) || /^[A-Za-z0-9_-]{32,}$/.test(seg)) ? ':id' : seg).join('/'); const qk = Array.from(x.searchParams.keys()).slice(0, 8).join(','); return x.hostname + path + (qk ? ' ?keys=' + qk : ''); } catch (_) { return '?'; } };
                 const interesting = (u) => /browser|viewer|vnc|websock|preview|session|token|hatch|metaaivm|vm[-_/]|task/i.test(String(u));
-                // Deep map v2: dedupe-log EVERY fetch host+path (shape only)
-                // so a viewer endpoint with an unexpected name cannot hide.
-                const seenFetch = new Set();
-                const noteFetch = (m, u) => { try { const k = m + ' ' + epOf(u); if (!seenFetch.has(k) && seenFetch.size < 40) { seenFetch.add(k); push('allfetch ' + k); } } catch (_) {} };
-                // WebRTC probe: web viewer may be RTC (video element), not
-                // VNC canvas. Log state transitions only, never SDP/ICE IPs.
-                try {
-                  const OrigPC = window.RTCPeerConnection;
-                  if (typeof OrigPC === 'function') {
-                    window.RTCPeerConnection = class extends OrigPC {
-                      constructor(...a) {
-                        super(...a);
-                        push('rtc-new');
-                        this.addEventListener('iceconnectionstatechange', () => push('rtc-ice ' + this.iceConnectionState));
-                        this.addEventListener('connectionstatechange', () => push('rtc-conn ' + this.connectionState));
-                        this.addEventListener('track', (e) => push('rtc-track ' + (e.track && e.track.kind)));
-                        this.addEventListener('datachannel', (e) => push('rtc-dc ' + String(e.channel && e.channel.label || '').slice(0, 40)));
-                      }
-                    };
-                  }
-                } catch (_) {}
-                const OrigWS = window.WebSocket;
-                if (typeof OrigWS === 'function') {
-                  class DiagWS extends OrigWS {
-                    constructor(url, protocols) {
-                      super(url, protocols);
-                      const h = hostOf(url);
-                      stats.wsNew++; push('ws-new ' + epOf(url) + ' protoReq=' + (protocols ? String(protocols).slice(0, 80) : 'none'));
-                      this.addEventListener('open', () => { stats.wsOpen++; stats.lastOpenAt = Date.now(); push('ws-open ' + h + ' proto=' + (this.protocol || 'none')); });
-                      this.addEventListener('message', (e) => {
-                        stats.wsMsg++; stats.lastMsgAt = Date.now();
-                        try {
-                          if (typeof e.data === 'string') stats.wsBytes += e.data.length;
-                          else if (e.data && typeof e.data.size === 'number') stats.wsBytes += e.data.size;
-                          else if (e.data && typeof e.data.byteLength === 'number') stats.wsBytes += e.data.byteLength;
-                        } catch (_) {}
-                      });
-                      this.addEventListener('error', () => push('ws-error ' + h + ' rs=' + this.readyState));
-                      this.addEventListener('close', (e) => push('ws-close ' + h + ' code=' + e.code + ' clean=' + e.wasClean));
+                // v4 PASSIVE ONLY (diag 20:36: "[useBrowserSessionWebSocket]
+                // Browser session preparation failed [object Object]" x4,
+                // ws-close 1006). All network wrappers removed: no
+                // WebSocket/fetch/XHR/EventSource/RTCPeerConnection
+                // subclassing on muse.ai -- subclassed natives can fail
+                // brand checks inside the page's session preparation.
+                // Only console.error serialization + error listeners.
+                const redact = (t) => String(t)
+                  .replace(/([?&][^=\s&]+)=[^\s&]+/g, '$1=[redacted]')
+                  .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+                  .replace(/eyJ[A-Za-z0-9._-]{20,}/g, '[jwt]')
+                  .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[long]');
+                const serVal = (v, depth) => {
+                  try {
+                    if (v === null) return 'null';
+                    if (v === undefined) return 'undefined';
+                    const t = typeof v;
+                    if (t === 'string') return redact(v).slice(0, 200);
+                    if (t === 'number' || t === 'boolean' || t === 'bigint') return String(v);
+                    if (t === 'function') return '[fn ' + (v.name || '?') + ']';
+                    if (v instanceof Error || (v && typeof v === 'object' && ('message' in v || 'stack' in v) && depth === 0)) {
+                      const parts = ['Error name=' + redact(v.name || '?') + ' message=' + redact(v.message || '').slice(0, 200)];
+                      if (v.code !== undefined) parts.push('code=' + redact(v.code));
+                      if (v.status !== undefined) parts.push('status=' + redact(v.status));
+                      if (v.cause !== undefined && depth < 2) parts.push('cause=' + serVal(v.cause, depth + 1));
+                      if (v.stack) parts.push('stack=' + redact(String(v.stack).split('\n').slice(0, 3).join(' | ')).slice(0, 300));
+                      return parts.join(' ');
                     }
-                  }
-                  window.WebSocket = DiagWS;
-                }
-                try {
-                  const origFetch = window.fetch;
-                  if (typeof origFetch === 'function') {
-                    window.fetch = function(...args) {
-                      const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-                      const m = String((args[1] && args[1].method) || (args[0] && args[0].method) || 'GET').toUpperCase();
-                      const hit = interesting(u);
-                      noteFetch(m, u);
-                      const pr = origFetch.apply(this, args);
-                      if (hit) { push('fetch ' + m + ' ' + epOf(u)); pr.then((r) => push('fetch-res ' + m + ' ' + epOf(u) + ' status=' + r.status + ' ct=' + String((r.headers && r.headers.get('content-type')) || '').slice(0, 40))).catch((e) => push('fetch-err ' + m + ' ' + epOf(u) + ' ' + String(e && e.name || e).slice(0, 60))); }
-                      return pr;
-                    };
-                  }
-                } catch (_) {}
-                try {
-                  const OrigXHR = window.XMLHttpRequest;
-                  if (typeof OrigXHR === 'function') {
-                    const origOpen = OrigXHR.prototype.open;
-                    OrigXHR.prototype.open = function(method, url, ...rest) {
-                      try { if (interesting(url)) { push('xhr ' + String(method).toUpperCase() + ' ' + epOf(url)); this.addEventListener('loadend', () => push('xhr-res ' + epOf(url) + ' status=' + this.status)); } } catch (_) {}
-                      return origOpen.call(this, method, url, ...rest);
-                    };
-                  }
-                } catch (_) {}
-                try {
-                  const OrigES = window.EventSource;
-                  if (typeof OrigES === 'function') {
-                    window.EventSource = class extends OrigES { constructor(url, cfg) { super(url, cfg); push('eventsource ' + epOf(url) + ' creds=' + !!(cfg && cfg.withCredentials)); } };
-                  }
-                } catch (_) {}
+                    if (Array.isArray(v)) return '[' + v.slice(0, 5).map((x) => serVal(x, depth + 1)).join(',') + ']';
+                    if (t === 'object') {
+                      if (depth >= 2) return '[obj ' + ((v.constructor && v.constructor.name) || '?') + ']';
+                      const keys = Object.keys(v).slice(0, 12);
+                      const inner = keys.map((k) => {
+                        if (/token|auth|cookie|secret|password|jwt|credential/i.test(k)) return k + '=[redacted]';
+                        return k + '=' + serVal(v[k], depth + 1);
+                      }).join(' ');
+                      return '{' + ((v.constructor && v.constructor.name) || 'Object') + ' ' + inner + '}';
+                    }
+                    return redact(String(v)).slice(0, 120);
+                  } catch (_) { return '[unserializable]'; }
+                };
+                const serArgs = (a) => a.map((x) => serVal(x, 0)).join(' ').slice(0, 650);
                 const origErr = console.error.bind(console);
-                console.error = (...a) => { push('console.error ' + a.map((x) => String(x && x.message || x)).join(' ').slice(0, 120)); return origErr(...a); };
-                window.addEventListener('error', (e) => push('window.error ' + String(e.message || '').slice(0, 120)));
-                window.addEventListener('unhandledrejection', (e) => push('unhandled ' + String((e.reason && e.reason.message) || e.reason || '').slice(0, 120)));
+                console.error = (...a) => { push('console.error ' + serArgs(a)); return origErr(...a); };
+                window.addEventListener('error', (e) => push('window.error ' + redact(e.message || '').slice(0, 160) + (e.error ? ' ' + serVal(e.error, 0) : '')));
+                window.addEventListener('unhandledrejection', (e) => push('unhandled ' + serVal(e.reason, 0)));
                 const rafLoop = () => { stats.raf++; requestAnimationFrame(rafLoop); };
                 requestAnimationFrame(rafLoop);
                 // Canvas/viewport fix, scoped to muse.ai viewer: official
@@ -662,35 +631,10 @@ class AccountWebActivity : AppCompatActivity() {
                 const fixCanvas = () => {
                   try {
                     const t = (document.body && document.body.innerText) || '';
-                    const viewerish = /Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser/.test(t);
-                    if (!viewerish) return;
-                    // Viewer may be a <video> (diag 20:22: 480x480 rs=1):
-                    // nudge playback, muted autoplay is allowed.
+                    if (!/Connecting to browser|Loading browser task|Preparing browser preview|Take control of the browser|Browser disconnected/.test(t)) return;
                     for (const v of document.querySelectorAll('video')) {
                       try { if (v.paused) { v.muted = true; const pr = v.play(); if (pr) pr.catch(() => {}); } } catch (_) {}
                     }
-                    const canvases = Array.from(document.querySelectorAll('canvas'));
-                    if (!canvases.length) return;
-                    canvases.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
-                    for (const c of canvases.slice(0, 2)) {
-                      const parent = c.parentElement;
-                      if (parent) {
-                        const ps = getComputedStyle(parent);
-                        if (ps.position === 'static') parent.style.position = 'relative';
-                        if (parent.clientHeight < 50) parent.style.minHeight = '60vh';
-                      }
-                      c.style.position = 'absolute';
-                      c.style.inset = '0';
-                      c.style.width = '100%';
-                      c.style.height = '100%';
-                      c.style.display = 'block';
-                      if ((c.width === 0 || c.height === 0) && c.clientWidth > 0 && c.clientHeight > 0) {
-                        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-                        c.width = Math.round(c.clientWidth * dpr);
-                        c.height = Math.round(c.clientHeight * dpr);
-                      }
-                    }
-                    window.dispatchEvent(new Event('resize'));
                   } catch (_) {}
                 };
                 window.__maamFixViewerCanvas = fixCanvas;
@@ -775,6 +719,8 @@ class AccountWebActivity : AppCompatActivity() {
             (() => {
               try {
                 if (window.__maamBlobDownloads) return;
+                const __h = (location.hostname || '').toLowerCase();
+                if (__h === 'muse.ai' || __h.endsWith('.muse.ai')) return;
                 const objectUrls = new Map();
                 const downloads = new Map();
                 const recent = new Map();
