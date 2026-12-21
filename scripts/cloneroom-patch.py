@@ -17,6 +17,10 @@ if not GEN.exists():
     sys.exit("gen/android missing; run tauri android init first")
 
 # 1. Vendor modules into the generated project.
+# GeckoView lives on Mozilla's maven; make sure dependency resolution sees it
+# regardless of init-script / tauri.settings ordering.
+if "maven.mozilla.org" not in txt:
+    txt += "\ndependencyResolutionManagement { repositories { maven { url 'https://maven.mozilla.org/maven2' } } }\n"
 for mod in ("Bcore", "black-reflection", "compiler"):
     dst = GEN / mod
     if dst.exists():
