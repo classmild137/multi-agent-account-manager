@@ -69,6 +69,7 @@ app_gradle = GEN / "app/build.gradle.kts"
 txt = app_gradle.read_text()
 txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 28", txt)
 txt = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", txt)
+txt = re.sub(r"\bminSdk\s*=\s*\d+", "minSdk = 26", txt)  # GeckoView requires 26
 if 'project(":Bcore")' not in txt:
     txt = txt.replace(
         "dependencies {",
