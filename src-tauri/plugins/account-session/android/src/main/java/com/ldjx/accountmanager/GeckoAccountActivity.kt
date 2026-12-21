@@ -95,7 +95,7 @@ class GeckoAccountActivity : Activity() {
                 }
                 override fun onLoadRequest(
                     session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest
-                ): GeckoResult<AllowOrDeny>? = GeckoResult.allow()
+                ): GeckoResult<GeckoSession.NavigationDelegate.AllowOrDeny>? = GeckoResult.allow()
             }
             s.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
