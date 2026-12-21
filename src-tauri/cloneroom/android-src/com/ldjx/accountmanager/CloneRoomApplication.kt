@@ -77,7 +77,13 @@ class CloneRoomApplication : Application() {
     // full stacks if it stalls >5s. Diag is per-process (main + each room
     // :pN writes its own file, no overwrite race) and labelled startup vs
     // runtime so a cold-start stall is not mistaken for a wedged room.
-    @Volatile private var lastHeartbeat = SystemClock.elapsedRealtime()
+    // Armed only after the first heartbeat actually runs on the main
+    // looper. In a fresh room (:pN) process the container can take >5s
+    // before the main looper pumps (main thread still NEW, only daemons
+    // alive); counting stall from Application construction reported a
+    // false ANR on every cold room start (GILANG diag 2026-12-21 p1).
+    @Volatile private var lastHeartbeat = 0L
+    @Volatile private var heartbeatArmed = false
     private val processStartElapsed = SystemClock.elapsedRealtime()
     private fun processSuffix(): String = try {
         val name = getProcessName() ?: return "main"
@@ -95,12 +101,20 @@ class CloneRoomApplication : Application() {
             .append(" memMaxMb=${rt.maxMemory() / 1048576} sample=$label\n")
         val main = Looper.getMainLooper().thread
         sb.append("== main thread state=${main.state} ==\n")
-        main.stackTrace.forEach { sb.append("  at $it\n") }
+        main.stackTrace.take(40).forEach { sb.append("  at $it\n") }
         try {
+            // Cheap capture: main stack is the signal. Skip daemon threads
+            // (ReferenceQueue/Finalizer etc. are always WAITING noise) and
+            // the watchdog itself; cap threads/frames so capturing during
+            // a stall does not add its own load to the room process.
+            var shown = 0
             for ((t, frames) in Thread.getAllStackTraces()) {
-                if (t == main || frames.isEmpty()) continue
+                if (shown >= 10) break
+                if (t == main || t.isDaemon || frames.isEmpty()) continue
+                if (t.name == "multideck-anr-watchdog") continue
+                shown++
                 sb.append("== thread ${t.name} state=${t.state} ==\n")
-                frames.take(40).forEach { sb.append("  at $it\n") }
+                frames.take(25).forEach { sb.append("  at $it\n") }
             }
         } catch (_: Throwable) {}
         return sb.toString()
@@ -111,6 +125,7 @@ class CloneRoomApplication : Application() {
             val beat = object : Runnable {
                 override fun run() {
                     lastHeartbeat = SystemClock.elapsedRealtime()
+                    heartbeatArmed = true
                     handler.postDelayed(this, 1000)
                 }
             }
@@ -119,14 +134,26 @@ class CloneRoomApplication : Application() {
                 var reportedAt = 0L
                 while (true) {
                     Thread.sleep(1000)
+                    // Not armed yet: main looper has not pumped once
+                    // (room container still starting). Never a stall.
+                    if (!heartbeatArmed) continue
+                    val mainState = Looper.getMainLooper().thread.state
+                    if (mainState == Thread.State.NEW || mainState == Thread.State.TERMINATED) {
+                        lastHeartbeat = SystemClock.elapsedRealtime()
+                        continue
+                    }
+                    // Startup gets a longer leash: Muse cold start in
+                    // the container legitimately blocks main for seconds.
+                    val uptime = SystemClock.elapsedRealtime() - processStartElapsed
+                    val threshold = if (uptime < 20000) 8000L else 5000L
                     val stall = SystemClock.elapsedRealtime() - lastHeartbeat
-                    if (stall > 5000 && SystemClock.elapsedRealtime() - reportedAt > 30000) {
+                    if (stall > threshold && SystemClock.elapsedRealtime() - reportedAt > 30000) {
                         reportedAt = SystemClock.elapsedRealtime()
                         try {
                             val first = captureStacks("detect", stall)
-                            Thread.sleep(1500)
+                            Thread.sleep(1000)
                             val stall2 = SystemClock.elapsedRealtime() - lastHeartbeat
-                            val second = if (stall2 > 5000) "\n" + captureStacks("still-stalled", stall2)
+                            val second = if (stall2 > threshold) "\n" + captureStacks("still-stalled", stall2)
                                 else "\nrecovered stallMs=$stall2\n"
                             File(filesDir, "anr-diag-${processSuffix()}.txt")
                                 .writeText((first + second).take(40000))
@@ -168,6 +195,13 @@ class CloneRoomApplication : Application() {
 
     private fun showLastCrashOnce() {
         try {
+            // Drop known false-positive ANR diags from the pre-arming
+            // watchdog (main thread NEW = looper never pumped) silently.
+            filesDir.listFiles { f -> f.name.startsWith("anr-diag") }?.forEach { f ->
+                try {
+                    if (f.readText().contains("main thread state=NEW")) f.delete()
+                } catch (_: Throwable) {}
+            }
             val file = filesDir.listFiles { f ->
                 f.name.startsWith("last-crash") || f.name.startsWith("anr-diag")
             }?.maxByOrNull { it.lastModified() } ?: return

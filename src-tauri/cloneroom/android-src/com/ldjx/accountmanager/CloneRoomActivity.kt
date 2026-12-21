@@ -104,8 +104,10 @@ class CloneRoomActivity : Activity() {
             val top = try { am.appTasks.firstOrNull()?.taskInfo?.topActivity?.className } catch (_: Throwable) { null }
             val f = File(filesDir, "cloneroom-diag.txt")
             val line = "${System.currentTimeMillis()} room=$roomUserId $event procs=[$procs] top=$top\n"
-            val old = if (f.exists()) f.readText().takeLast(6000) else ""
-            f.writeText(old + line)
+            // Append-only: read+rewrite of the whole diag file on every
+            // launch event was IO on the launch path. Trim rarely.
+            if (f.exists() && f.length() > 65536) f.writeText(f.readText().takeLast(6000))
+            f.appendText(line)
             Log.i(TAG, line.trim())
         } catch (_: Throwable) {}
     }
@@ -194,7 +196,7 @@ class CloneRoomActivity : Activity() {
         }
         var waited = 0
         while (waited < 2500 && roomPids().intersect(pidsBefore).isNotEmpty()) {
-            Thread.sleep(100); waited += 100
+            Thread.sleep(50); waited += 50
         }
         diag("stopOtherRooms done reason=$reason waitedMs=$waited kept=${others.take(keep)} availMemMb=${availMemMb()}")
     }
@@ -280,9 +282,10 @@ class CloneRoomActivity : Activity() {
                     }
                     var waited = 0
                     while (waited < 2500 && roomPids().intersect(pidsBefore).isNotEmpty()) {
-                        Thread.sleep(100); waited += 100
+                        Thread.sleep(50); waited += 50
                     }
-                    if (waited == 0) Thread.sleep(300)
+                    // No settle sleep when nothing was running: that was
+                    // a flat 300ms tax on every cold launch.
                 } else {
                     diag("warm-reuse attempt pids=$pidsBefore")
                 }
@@ -297,16 +300,16 @@ class CloneRoomActivity : Activity() {
                 }
                 diag("launchApk attempt=$attempt warm=$warm ok=$ok")
                 if (ok) {
-                    // Warm: 4s to cover us. Cold start: 10s (Muse startup
+                    // Warm: 3s to cover us. Cold start: 10s (Muse startup
                     // in container is heavy; do not kill it mid-start).
-                    val polls = if (warm) 30 else 100
-                    repeat(polls) {
-                        if (!running) {
-                            Thread.sleep(100)
-                            running = coveredByRoom ||
-                                (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive()) ||
-                                (warm && roomAlive())
-                        }
+                    // Check first, then poll at 50ms so a fast cover is
+                    // detected without a 100ms quantization delay.
+                    val deadline = System.currentTimeMillis() + if (warm) 3000 else 10000
+                    while (!running && System.currentTimeMillis() < deadline) {
+                        running = coveredByRoom ||
+                            (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive()) ||
+                            (warm && roomAlive())
+                        if (!running) Thread.sleep(50)
                     }
                 }
                 launchInFlight = false
