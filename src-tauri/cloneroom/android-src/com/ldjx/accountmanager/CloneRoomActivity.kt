@@ -178,32 +178,41 @@ class CloneRoomActivity : Activity() {
     }
 
     private fun launchMuse(title: String) {
-        // Reopen ANR fix: a stale room process/task record (Muse used, backed
-        // out, process later died or wedged) makes Bcore relaunch into a dead
-        // proxy activity -> black screen + ANR. Always clean-restart the room
-        // process before launch. stopPackage only kills the process; room
-        // data/login on disk is untouched.
+        // Warm-reuse first: killing the room on every tap forced a cold
+        // Muse start in the container each time (main-thread stall ~6s in
+        // :pN, ANR risk). If the room process is still alive, launchApk
+        // brings the existing Muse forward. Only a room that does not
+        // cover us within 4s (stale/wedged) gets the clean-restart path.
+        // stopPackage only kills the process; room data/login untouched.
         setState("Muse Resmi — $title\nMembuka Muse resmi di room #$roomUserId…", null, null)
         Thread {
-            var attempt = 0
+            val launchStarted = System.currentTimeMillis()
             var running = false
-            while (attempt < 2 && !running) {
+            var attempt = 0
+            // attempt 0 = warm (only if a room process exists), then up to
+            // 2 clean-restart attempts.
+            val warmPossible = roomPids().isNotEmpty()
+            val maxAttempt = if (warmPossible) 2 else 1
+            while (attempt <= maxAttempt && !running) {
+                val warm = attempt == 0 && warmPossible
                 attempt++
                 val pidsBefore = roomPids()
-                try {
-                    diag("clean-restart attempt=$attempt")
-                    BlackBoxCore.get().stopPackage(MUSE_PACKAGE, roomUserId)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "stopPackage before launch failed", t)
-                    diag("stopPackage failed ${t.javaClass.simpleName}:${t.message}")
+                if (!warm) {
+                    try {
+                        diag("clean-restart attempt=$attempt")
+                        BlackBoxCore.get().stopPackage(MUSE_PACKAGE, roomUserId)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "stopPackage before launch failed", t)
+                        diag("stopPackage failed ${t.javaClass.simpleName}:${t.message}")
+                    }
+                    var waited = 0
+                    while (waited < 3000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
+                        Thread.sleep(150); waited += 150
+                    }
+                    if (waited == 0) Thread.sleep(300)
+                } else {
+                    diag("warm-reuse attempt pids=$pidsBefore")
                 }
-                // Wait until the old room processes are really gone (max 3s)
-                // so launch cannot attach to a dying/stale process.
-                var waited = 0
-                while (waited < 3000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
-                    Thread.sleep(300); waited += 300
-                }
-                if (waited == 0) Thread.sleep(600)
                 coveredByRoom = false
                 launchInFlight = true
                 val ok = try {
@@ -213,25 +222,24 @@ class CloneRoomActivity : Activity() {
                     diag("launchApk threw ${t.javaClass.simpleName}:${t.message}")
                     false
                 }
-                diag("launchApk attempt=$attempt ok=$ok")
+                diag("launchApk attempt=$attempt warm=$warm ok=$ok")
                 if (ok) {
-                    // Poll off the main thread; covered foreground is the
-                    // strongest signal, OS/Bcore signals are fallbacks.
-                    repeat(20) {
+                    // Warm: 4s to cover us. Cold start: 10s (Muse startup
+                    // in container is heavy; do not kill it mid-start).
+                    val polls = if (warm) 16 else 40
+                    repeat(polls) {
                         if (!running) {
-                            Thread.sleep(500)
-                            // Fresh PID (not present before clean restart)
-                            // or actually covering us; stale proxy/task
-                            // records alone do not count as alive.
+                            Thread.sleep(250)
                             running = coveredByRoom ||
-                                (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive())
+                                (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive()) ||
+                                (warm && roomAlive())
                         }
                     }
                 }
                 launchInFlight = false
-                diag("attempt=$attempt running=$running covered=$coveredByRoom")
-                if (!running && attempt == 1) {
-                    setState("Muse Resmi — $title\nRoom belum merespons, restart bersih sekali lagi…", null, null)
+                diag("attempt=$attempt warm=$warm running=$running covered=$coveredByRoom elapsedMs=${System.currentTimeMillis() - launchStarted}")
+                if (!running && attempt <= maxAttempt) {
+                    setState("Muse Resmi — $title\nRoom belum merespons, restart bersih…", null, null)
                 }
             }
             prepareInFlight.set(false)
@@ -243,7 +251,7 @@ class CloneRoomActivity : Activity() {
                 } catch (_: Throwable) { "" }
                 setState(
                     "Muse resmi tidak merespons di room #$roomUserId setelah restart bersih.\n" +
-                        "Login tetap tersimpan. Coba buka lagi, atau pakai 🌐 Profil.\n\nDiag:\n$tail",
+                        "Login tetap tersimpan. Coba buka lagi.\n\nDiag:\n$tail",
                     "Coba buka lagi"
                 ) { prepareRoom() }
             }

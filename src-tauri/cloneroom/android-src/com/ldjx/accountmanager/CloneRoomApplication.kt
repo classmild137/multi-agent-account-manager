@@ -9,6 +9,8 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.PrintWriter
@@ -66,19 +68,49 @@ class CloneRoomApplication : Application() {
             Log.e(TAG, "BlackBoxCore.doCreate failed", t)
         }
         startAnrWatchdog()
-        showLastCrashOnce()
+        // Dialog only in host main process; in room (:pN) processes it would
+        // steal focus from the Muse app inside the container.
+        if (isMainProcess()) showLastCrashOnce()
     }
 
-    // ANR watchdog: heartbeat on main looper, background thread captures the
-    // main-thread stack if it stalls >6s (e.g. CloneRoom reopen black
-    // screen). Written to anr-diag.txt and shown next launch with Copy.
-    @Volatile private var lastHeartbeat = System.currentTimeMillis()
+    // ANR watchdog: heartbeat on main looper, background thread captures
+    // full stacks if it stalls >5s. Diag is per-process (main + each room
+    // :pN writes its own file, no overwrite race) and labelled startup vs
+    // runtime so a cold-start stall is not mistaken for a wedged room.
+    @Volatile private var lastHeartbeat = SystemClock.elapsedRealtime()
+    private val processStartElapsed = SystemClock.elapsedRealtime()
+    private fun processSuffix(): String = try {
+        val name = getProcessName() ?: return "main"
+        if (name.contains(":")) name.substringAfter(":") else "main"
+    } catch (_: Throwable) { "main" }
+    private fun isMainProcess(): Boolean = processSuffix() == "main"
+    private fun captureStacks(label: String, stall: Long): String {
+        val sb = StringBuilder()
+        val uptime = SystemClock.elapsedRealtime() - processStartElapsed
+        val phase = if (uptime < 20000) "startup" else "runtime"
+        val rt = Runtime.getRuntime()
+        sb.append("time=${System.currentTimeMillis()} proc=${try { getProcessName() } catch (_: Throwable) { "?" }}")
+            .append(" pid=${Process.myPid()} stallMs=$stall phase=$phase procUptimeMs=$uptime")
+            .append(" memUsedMb=${(rt.totalMemory() - rt.freeMemory()) / 1048576}")
+            .append(" memMaxMb=${rt.maxMemory() / 1048576} sample=$label\n")
+        val main = Looper.getMainLooper().thread
+        sb.append("== main thread state=${main.state} ==\n")
+        main.stackTrace.forEach { sb.append("  at $it\n") }
+        try {
+            for ((t, frames) in Thread.getAllStackTraces()) {
+                if (t == main || frames.isEmpty()) continue
+                sb.append("== thread ${t.name} state=${t.state} ==\n")
+                frames.take(40).forEach { sb.append("  at $it\n") }
+            }
+        } catch (_: Throwable) {}
+        return sb.toString()
+    }
     private fun startAnrWatchdog() {
         try {
             val handler = Handler(Looper.getMainLooper())
             val beat = object : Runnable {
                 override fun run() {
-                    lastHeartbeat = System.currentTimeMillis()
+                    lastHeartbeat = SystemClock.elapsedRealtime()
                     handler.postDelayed(this, 1000)
                 }
             }
@@ -86,18 +118,19 @@ class CloneRoomApplication : Application() {
             Thread {
                 var reportedAt = 0L
                 while (true) {
-                    Thread.sleep(2000)
-                    val stall = System.currentTimeMillis() - lastHeartbeat
-                    if (stall > 6000 && System.currentTimeMillis() - reportedAt > 30000) {
-                        reportedAt = System.currentTimeMillis()
+                    Thread.sleep(1000)
+                    val stall = SystemClock.elapsedRealtime() - lastHeartbeat
+                    if (stall > 5000 && SystemClock.elapsedRealtime() - reportedAt > 30000) {
+                        reportedAt = SystemClock.elapsedRealtime()
                         try {
-                            val main = Looper.getMainLooper().thread
-                            val stack = main.stackTrace.joinToString("\n") { "  at $it" }
-                            val proc = try { getProcessName() } catch (_: Throwable) { "?" }
-                            File(filesDir, ANR_FILE).writeText(
-                                "time=${System.currentTimeMillis()} proc=$proc stallMs=$stall\n$stack".take(6000)
-                            )
-                            Log.e(TAG, "ANR watchdog stall=${stall}ms proc=$proc")
+                            val first = captureStacks("detect", stall)
+                            Thread.sleep(1500)
+                            val stall2 = SystemClock.elapsedRealtime() - lastHeartbeat
+                            val second = if (stall2 > 5000) "\n" + captureStacks("still-stalled", stall2)
+                                else "\nrecovered stallMs=$stall2\n"
+                            File(filesDir, "anr-diag-${processSuffix()}.txt")
+                                .writeText((first + second).take(40000))
+                            Log.e(TAG, "ANR watchdog stall=${stall}ms proc=${processSuffix()}")
                         } catch (_: Throwable) {}
                     }
                 }
@@ -118,7 +151,7 @@ class CloneRoomApplication : Application() {
                     val sw = StringWriter()
                     error.printStackTrace(PrintWriter(sw))
                     val proc = try { getProcessName() } catch (_: Throwable) { "?" }
-                    File(base.filesDir, CRASH_FILE).writeText(
+                    File(base.filesDir, "last-crash-${processSuffix()}.txt").writeText(
                         "time=${System.currentTimeMillis()} proc=$proc thread=${thread.name}\n" +
                             sw.toString().take(6000)
                     )
@@ -135,14 +168,11 @@ class CloneRoomApplication : Application() {
 
     private fun showLastCrashOnce() {
         try {
-            val crashFile = File(filesDir, CRASH_FILE)
-            val anrFile = File(filesDir, ANR_FILE)
-            val file = when {
-                crashFile.exists() -> crashFile
-                anrFile.exists() -> anrFile
-                else -> return
-            }
-            val text = try { file.readText().take(4000) } catch (_: Throwable) { return }
+            val file = filesDir.listFiles { f ->
+                f.name.startsWith("last-crash") || f.name.startsWith("anr-diag")
+            }?.maxByOrNull { it.lastModified() } ?: return
+            val full = try { file.readText() } catch (_: Throwable) { return }
+            val text = full.take(20000)
             if (text.isBlank()) return
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 private var shown = false
@@ -152,7 +182,7 @@ class CloneRoomApplication : Application() {
                     try {
                         AlertDialog.Builder(activity)
                             .setTitle("Crash terakhir / Last crash")
-                            .setMessage(text)
+                            .setMessage(text.take(3000) + if (text.length > 3000) "\n…(Copy = full diag)" else "")
                             .setPositiveButton("Copy") { _, _ ->
                                 try {
                                     val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
