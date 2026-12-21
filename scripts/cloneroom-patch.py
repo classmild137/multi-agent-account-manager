@@ -75,6 +75,8 @@ if 'project(":Bcore")' not in txt:
         'dependencies {\n    implementation(project(":Bcore"))',
         1,
     )
+if "maven.mozilla.org" not in txt:
+    txt += "\nrepositories { maven { url = uri(\"https://maven.mozilla.org/maven2\") } }\n"
 app_gradle.write_text(txt)
 
 # 5. Copy CloneRoom Kotlin sources into the app module.
