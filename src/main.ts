@@ -15,7 +15,9 @@ function localizeProviderShortName(prov: Pick<ProviderInfo, "shortName"> | null 
 
 function localizeAccountAlias(alias: string | null | undefined): string {
   const clean = (alias ?? "").trim();
-  return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
+  if (clean === "已登录账号") return t("已登录账号");
+  if (clean === "待登录账号") return "Pending account";
+  return alias ?? "";
 }
 
 function trackFeature(feature: string): void {
@@ -3846,6 +3848,19 @@ function resolveAccountPresence(
   resetText: string;
 } {
   const pageError = findAccountPageError(state, acc);
+  if (state.platform === "android" && acc.providerId === "muse") {
+    // CloneRoom login is separate from the old WebView session: a logged-out
+    // web state must not mark the isolated room card as expired/offline.
+    const quotaState = resolveQuotaState(acc);
+    const resetText = formatShortResetText(acc.quotaDetail?.planSubtext ?? null);
+    if (quotaState.status === "critical") {
+      return { state: "limited", label: quotaState.label || t("已限额"), resetText };
+    }
+    if (quotaState.status === "low") {
+      return { state: "low", label: quotaState.label || t("偏低"), resetText };
+    }
+    return { state: "online", label: "Isolated room", resetText };
+  }
   if (isChromeOnlyAccount(acc) && !pageError) {
     return { state: "online", label: t("Chrome 面板"), resetText: "" };
   }
@@ -6902,6 +6917,7 @@ function resolveAccountAvatarUrl(
     return acc.avatarUrl;
   }
   if (acc?.providerId === "dot") return "/logos/dot.png";
+  if (acc?.providerId === "muse") return "/logos/muse.png";
   return undefined;
 }
 
@@ -7529,7 +7545,9 @@ function restoreScrollPosition(): void {
   }
   const mobileScrollEl = document.querySelector<HTMLElement>(".mobile-im-scroll");
   if (mobileScrollEl) {
-    mobileScrollEl.scrollTop = scrollOffsets[`mobile:${mobileTab}`] ?? 0;
+    const saved = scrollOffsets[`mobile:${mobileTab}`] ?? 0;
+    const maxScroll = Math.max(0, mobileScrollEl.scrollHeight - mobileScrollEl.clientHeight);
+    mobileScrollEl.scrollTop = saved > maxScroll ? 0 : saved;
   }
   const desktopScrollEl = document.querySelector<HTMLElement>(".wx-list-scroll");
   if (desktopScrollEl) {
