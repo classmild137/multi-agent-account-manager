@@ -111,6 +111,8 @@ if "QUERY_ALL_PACKAGES" not in txt:
         '    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />\n    <application',
         1,
     )
+if "extractNativeLibs" not in txt:
+    txt = re.sub(r"(<application\b)", r'\1 android:extractNativeLibs="false"', txt, count=1)
 manifest.write_text(txt)
 
 # 7. MainActivity hooks (onBefore/onAfterMainActivityOnCreate).
