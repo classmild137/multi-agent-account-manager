@@ -281,8 +281,10 @@ public class ActivityStack {
         ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, userId);
         Intent shadow = startActivityProcess(userId, intent, activityInfo, record);
 
-        shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
+        // MultiDeck: no MULTIPLE_TASK/NEW_DOCUMENT and proxy activities carry
+        // the host taskAffinity, so the room joins the existing MultiDeck
+        // task (one Recents entry, Back returns to the account list)
+        // instead of opening as a second app.
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 

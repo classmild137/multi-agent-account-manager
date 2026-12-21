@@ -1,6 +1,8 @@
 package com.ldjx.accountmanager
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -25,6 +27,8 @@ class CloneRoomActivity : Activity() {
     private var accountUuid: String = ""
     private var accountLabel: String = ""
     private var roomUserId: Int = -1
+    @Volatile private var coveredByRoom = false
+    @Volatile private var launchInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +54,14 @@ class CloneRoomActivity : Activity() {
         }
         setContentView(root)
         prepareRoom()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // If we get covered while a launch is in flight, the room activity
+        // took the foreground: that is proof it is alive, whatever the
+        // container's own bookkeeping says.
+        if (launchInFlight) coveredByRoom = true
     }
 
     private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -145,6 +157,8 @@ class CloneRoomActivity : Activity() {
 
     private fun launchMuse(title: String) {
         setState("Muse Resmi — $title\nMembuka Muse resmi di room #$roomUserId…", null, null)
+        coveredByRoom = false
+        launchInFlight = true
         Thread {
             val ok = try {
                 BlackBoxCore.get().launchApk(MUSE_PACKAGE, roomUserId)
@@ -154,12 +168,19 @@ class CloneRoomActivity : Activity() {
             }
             if (ok) {
                 // launchApk returning true only means the intent was sent;
-                // verify the room process actually came up (Meta apps can
-                // die instantly inside a container).
-                Thread.sleep(2500)
-                val running = try {
-                    BlackBoxCore.isRunningApplication(MUSE_PACKAGE, roomUserId)
-                } catch (t: Throwable) { true }
+                // verify the room actually came up (Meta apps can die
+                // instantly inside a container). isRunningApplication alone
+                // false-negatives (taskAffinity need not contain the package
+                // name), so accept any real signal: covered foreground, a
+                // live :pN room process, or a proxy activity in our task.
+                var running = false
+                repeat(12) {
+                    if (!running) {
+                        Thread.sleep(500)
+                        running = coveredByRoom || roomAlive()
+                    }
+                }
+                launchInFlight = false
                 if (running) {
                     runOnUiThread { finish() }
                 } else {
@@ -171,6 +192,7 @@ class CloneRoomActivity : Activity() {
                     ) { launchMuse(title) }
                 }
             } else {
+                launchInFlight = false
                 setState(
                     "Muse resmi gagal dibuka di room #$roomUserId.\n" +
                         "Kemungkinan aplikasi Meta menolak jalan di container. " +
@@ -179,6 +201,24 @@ class CloneRoomActivity : Activity() {
                 ) { launchMuse(title) }
             }
         }.start()
+    }
+
+    private fun roomAlive(): Boolean {
+        try {
+            if (BlackBoxCore.isRunningApplication(MUSE_PACKAGE, roomUserId)) return true
+        } catch (t: Throwable) { /* fall through to OS signals */ }
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val procAlive = am.runningAppProcesses?.any {
+                it.processName.startsWith("$packageName:p")
+            } == true
+            val taskAlive = am.appTasks.any { task ->
+                val top = task.taskInfo.topActivity
+                top != null && top.packageName == packageName &&
+                    top.className.contains("ProxyActivity")
+            }
+            procAlive && taskAlive
+        } catch (t: Throwable) { false }
     }
 
     private fun pickApk() {
