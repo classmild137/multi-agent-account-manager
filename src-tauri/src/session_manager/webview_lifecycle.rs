@@ -4851,11 +4851,15 @@ impl SessionManager {
       .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)?;
 
     let revert_placeholder = target.auto_alias && target.alias == "已登录账号";
+    // Muse isolated-room cards show last-known Used % after web logout;
+    // quota fields are kept (UI labels them "last known"), not cleared.
+    let keep_quota = key.provider_id.as_str() == "muse";
     let store_changed = revert_placeholder
       || !(target.auth_state == AuthState::LoggedOut
-        && target.quota_detail.is_none()
-        && target.quota_text.is_none()
-        && target.quota_percent.is_none()
+        && (keep_quota
+          || (target.quota_detail.is_none()
+            && target.quota_text.is_none()
+            && target.quota_percent.is_none()))
         && target.cookie_expires_at_ms.is_none()
         && !target.cookie_session_only);
 
@@ -4868,9 +4872,11 @@ impl SessionManager {
       if revert_placeholder {
         target.alias = "待登录账号".to_string();
       }
-      target.quota_detail = None;
-      target.quota_text = None;
-      target.quota_percent = None;
+      if !keep_quota {
+        target.quota_detail = None;
+        target.quota_text = None;
+        target.quota_percent = None;
+      }
       target.cookie_expires_at_ms = None;
       target.cookie_session_only = false;
 

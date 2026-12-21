@@ -20,6 +20,19 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return alias ?? "";
 }
 
+function accountEmail(acc: { alias: string }): string {
+  const m = (acc.alias ?? "").match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  return m ? m[0] : "";
+}
+function accountCardTitle(acc: { alias: string }): string {
+  return accountEmail(acc) || localizeAccountAlias(acc.alias);
+}
+function accountCardEmailLine(acc: { alias: string }): string {
+  const email = accountEmail(acc);
+  if (email) return email === acc.alias.trim() ? "" : email;
+  return "Email belum diisi · long-press kartu untuk set email";
+}
+
 function trackFeature(feature: string): void {
   const clean = feature.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_").slice(0, 64);
   if (!clean) return;
@@ -4109,6 +4122,20 @@ function renderSidebarQuotaStrip(acc: AccountRecord, summary: SidebarQuotaSummar
   `;
 }
 
+function renderAccountQuotaStrip(acc: AccountRecord, summary: SidebarQuotaSummary | null, platform: string): string {
+  if (summary) {
+    const html = renderSidebarQuotaStrip(acc, summary);
+    if (acc.providerId === "muse" && platform === "android" && acc.authState === "logged_out") {
+      return html.replace('</div>', '<span class="wx-quota-reset">last known</span></div>');
+    }
+    return html;
+  }
+  if (acc.providerId === "muse" && platform === "android") {
+    return `<div class="wx-quota-strip"><span class="wx-quota-bar"><i style="width:0%"></i></span><span class="wx-quota-text wx-quota-text-wide">Used —% · token belum terbaca</span><span class="wx-quota-text wx-quota-text-narrow">Used —%</span></div>`;
+  }
+  return "";
+}
+
 let activeQuotaHoverKey = "";
 let activeQuotaHoverHtml = "";
 let suppressQuotaScrollHideUntil = 0;
@@ -5030,7 +5057,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
           })()}
           <div class="wx-chat-body">
             <div class="wx-chat-top">
-              <span class="wx-chat-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+              <span class="wx-chat-name">${escapeHtml(accountCardTitle(acc))}</span>
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${acc.providerId === "muse" && state.platform === "android" ? " · Isolated" : lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
@@ -5041,7 +5068,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
-            ${renderSidebarQuotaStrip(acc, sidebarQuota)}
+            ${acc.providerId === "muse" && state.platform === "android" && accountCardEmailLine(acc) ? `<div class="wx-chat-preview md-card-email">${escapeHtml(accountCardEmailLine(acc))}</div>` : ""}
+            ${renderAccountQuotaStrip(acc, sidebarQuota, state.platform)}
           </div>
         </div>
       `,
@@ -5268,7 +5296,8 @@ function renderDesktopContactsTab(
                                     <span class="wx-contact-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
                                   </div>
                                   <div class="wx-contact-sub ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(subParts.join(" · ") || t("点击打开会话"))}</div>
-                                  ${renderSidebarQuotaStrip(acc, sidebarQuota)}
+                                  ${acc.providerId === "muse" && state.platform === "android" && accountCardEmailLine(acc) ? `<div class="wx-chat-preview md-card-email">${escapeHtml(accountCardEmailLine(acc))}</div>` : ""}
+            ${renderAccountQuotaStrip(acc, sidebarQuota, state.platform)}
                                 </div>
                                 <div class="wx-row-ops row-ops">
                                   ${canReorderAccs ? `
@@ -9599,7 +9628,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       : t("账号设置");
     const chromeOnlyAdd =
       creating && targetProviderId === "muse" && platform === "windows" && modal.chromeOnly !== false;
-    const aliasPlaceholder = chromeOnlyAdd
+    const aliasPlaceholder = !creating && modal.kind === "rename" && modal.account.providerId === "muse"
+      ? "Email akun (tampil di kartu) / nama akun"
+      : chromeOnlyAdd
       ? t("账号标签 / 邮箱（左侧列表显示用）")
       : creating
         ? t("备注名称（留空则自动获取登录邮箱）")
@@ -12609,7 +12640,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
           })()}
           <div class="wx-chat-body">
             <div class="wx-chat-top">
-              <span class="wx-chat-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+              <span class="wx-chat-name">${escapeHtml(accountCardTitle(acc))}</span>
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${acc.providerId === "muse" && state.platform === "android" ? " · Isolated" : lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
@@ -12624,7 +12655,8 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                 }
               </span>
             </div>
-            ${renderSidebarQuotaStrip(acc, sidebarQuota)}
+            ${acc.providerId === "muse" && state.platform === "android" && accountCardEmailLine(acc) ? `<div class="wx-chat-preview md-card-email">${escapeHtml(accountCardEmailLine(acc))}</div>` : ""}
+            ${renderAccountQuotaStrip(acc, sidebarQuota, state.platform)}
           </div>
           ${canDragMobChatRow(pinned) ? `<button class="mob-drag-handle" data-mob-chat-drag-id="${escapeHtml(id)}" data-mob-chat-pinned="${pinned ? "1" : "0"}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
         </div>
@@ -12810,7 +12842,7 @@ function renderMobileProxyTab(state: ManagerSnapshot): string {
       ${museAccounts.length === 0 ? `<p class="md-proxy-hint">Belum ada akun Muse.</p>` : museAccounts.map((acc) => {
         const cur = acc.proxyPoolId ? `${acc.proxyPoolId}|${acc.proxyPoolNodeId ?? ""}` : "";
         return `<div class="md-proxy-assign">
-          <span class="md-proxy-acc">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+          <span class="md-proxy-acc">${escapeHtml(accountCardTitle(acc))}</span>
           <select class="modal-input modal-select" data-md-proxy-assign="${escapeHtml(acc.uuid)}">
             <option value="" ${!cur ? "selected" : ""}>Direct (tanpa proxy)${acc.proxyUrl ? " · dedicated tersimpan" : ""}</option>
             ${nodeOptions.map((o) => `<option value="${escapeHtml(o.value)}" ${cur === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}
@@ -23739,7 +23771,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const wrap = document.createElement("div");
         wrap.className = "md-longpress-menu";
         wrap.innerHTML = `<div class="md-lp-sheet"><div class="md-lp-title"></div>
-          <button data-lp="rename" type="button">✏️ Rename / account settings</button>
+          <button data-lp="rename" type="button">✏️ Set email / rename / settings</button>
           <button data-lp="proxy" type="button">🌐 Proxy for this account</button>
           <button data-lp="delete" class="danger" type="button">🗑️ Delete account</button>
           <button data-lp="cancel" type="button">Cancel</button></div>`;
