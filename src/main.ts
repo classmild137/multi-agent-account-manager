@@ -5023,7 +5023,6 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn md-open-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Open Muse</button>` : ""}
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
@@ -12380,7 +12379,6 @@ function renderAccountRowHtml(
             <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-usage-uuid="${escapeHtml(acc.uuid)}" title="Refresh usage (opens/focuses this account's Muse tab)" aria-label="Refresh usage" type="button">${ICON_REFRESH}</button>
           ` : ""}
           ${state.platform === "android" && acc.providerId === "muse" ? `
-            <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" aria-label="Muse Resmi" type="button">${ICON_BOLT}</button>
           ` : ""}
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-inline-rename-uuid="${escapeHtml(acc.uuid)}" title="Rename account" aria-label="Rename account" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
@@ -12601,7 +12599,6 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
               <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn md-open-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Open Muse</button>` : ""}
                 ${
                   presence.state === "offline"
                     ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>`
@@ -18773,7 +18770,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLElement>("[data-select-group-id]").forEach((row) => {
     row.addEventListener("click", async (ev) => {
       if (
-        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id], [data-cloneroom-uuid]") ||
+        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id]") ||
         Date.now() < suppressMobileRowClickUntilMs
       ) {
         return;
@@ -23674,25 +23671,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (uuid) startInlineRename(resolveElementProviderId(row, provider.id), uuid);
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-cloneroom-uuid]").forEach((btn) => {
-    btn.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      const uuid = btn.dataset.cloneroomUuid;
-      if (!uuid) return;
-      try {
-        await invoke("open_clone_room", {
-          uuid,
-          label: btn.dataset.cloneroomLabel || uuid,
-          action: "open",
-        });
-      } catch (err) {
-        if (snapshot) {
-          snapshot = { ...snapshot, notice: String(err) };
-          render();
-        }
-      }
-    });
-  });
 
   document.querySelectorAll<HTMLElement>("[data-refresh-usage-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
@@ -23730,6 +23708,39 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+
+  if (state.platform === "android") {
+    document.querySelectorAll<HTMLElement>(".md-account-card[data-switch-uuid]").forEach((card) => {
+      let timer: number | undefined;
+      const openMenu = () => {
+        const uuid = card.dataset.switchUuid; if (!uuid) return;
+        const pid = resolveElementProviderId(card, provider.id);
+        const acc = state.accounts.find((a) => a.providerId === pid && a.uuid === uuid); if (!acc) return;
+        suppressMobileRowClickUntilMs = Date.now() + 800;
+        document.querySelector(".md-longpress-menu")?.remove();
+        const wrap = document.createElement("div");
+        wrap.className = "md-longpress-menu";
+        wrap.innerHTML = `<div class="md-lp-sheet"><div class="md-lp-title"></div>
+          <button data-lp="rename" type="button">✏️ Rename / account settings</button>
+          <button data-lp="proxy" type="button">🌐 Proxy for this account</button>
+          <button data-lp="delete" class="danger" type="button">🗑️ Delete account</button>
+          <button data-lp="cancel" type="button">Cancel</button></div>`;
+        wrap.querySelector(".md-lp-title")!.textContent = acc.alias;
+        wrap.addEventListener("click", async (ev) => {
+          const act = (ev.target as HTMLElement).closest<HTMLElement>("[data-lp]")?.dataset.lp;
+          if (!act && ev.target !== wrap) return;
+          wrap.remove();
+          if (act === "rename") await setModal({ kind: "rename", account: acc, draft: acc.autoAlias ? "" : acc.alias, proxyDraft: acc.proxyUrl ?? "", proxyViaRelayDraft: Boolean(acc.proxyViaRelay), proxyPoolIdDraft: acc.proxyPoolId ?? "", proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "", timezoneDraft: acc.timezone ?? "", cookieDraft: "", lightweightChat: Boolean(acc.lightweightChat), chromeDocked: acc.chromeDocked !== false });
+          else if (act === "proxy") { mobileTab = "proxy"; render(); }
+          else if (act === "delete") await setModal({ kind: "remove", account: acc });
+        });
+        document.body.appendChild(wrap);
+      };
+      card.addEventListener("touchstart", () => { timer = window.setTimeout(openMenu, 550); }, { passive: true });
+      ["touchend","touchmove","touchcancel"].forEach((e) => card.addEventListener(e, () => window.clearTimeout(timer), { passive: true }));
+      card.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(); });
+    });
+  }
   document.querySelectorAll<HTMLElement>("[data-remove-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
