@@ -42,7 +42,15 @@ for mod in ("Bcore", "black-reflection", "compiler"):
     if f"':{mod}'" not in txt and f'":{mod}"' not in txt:
         txt += f"\ninclude ':{mod}'\n"
 if "maven.mozilla.org" not in txt:
-    txt += "\ndependencyResolutionManagement { repositories { maven { url 'https://maven.mozilla.org/maven2' } } }\n"
+    # settings.gradle carries the real dependencyResolutionManagement block;
+    # add Mozilla maven to every repositories block in it.
+    txt = txt.replace(
+        "repositories {",
+        "repositories {\n        maven { url 'https://maven.mozilla.org/maven2' }",
+    )
+    if "maven.mozilla.org" not in txt:
+        txt += "\ndependencyResolutionManagement { repositories { maven { url 'https://maven.mozilla.org/maven2' } } }\n"
+    print("settings.gradle:\n", txt)
 settings.write_text(txt)
 
 # 3. Root build.gradle.kts: ext values Bcore expects.
