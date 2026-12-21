@@ -107,7 +107,7 @@ class CloneRoomActivity : Activity() {
                 installAndLaunch(title, apk)
             } catch (t: Throwable) {
                 Log.e(TAG, "prepareRoom failed", t)
-                setState("CloneRoom gagal menyiapkan room: ${t.message}", "Coba lagi") { prepareRoom() }
+                setState("CloneRoom gagal menyiapkan room:\n${describe(t)}", "Coba lagi") { prepareRoom() }
             }
         }.start()
     }
@@ -239,6 +239,19 @@ class CloneRoomActivity : Activity() {
             }
             prefs().edit().remove("room_$accountUuid").apply()
         }.start()
+    }
+
+    private fun describe(t: Throwable): String {
+        val sb = StringBuilder()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (depth > 0) sb.append("\ncaused by: ")
+            sb.append(cur.javaClass.name).append(": ").append(cur.message)
+            cur = cur.cause
+            depth++
+        }
+        return sb.toString()
     }
 
     companion object {

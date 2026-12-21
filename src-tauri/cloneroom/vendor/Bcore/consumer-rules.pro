@@ -26,3 +26,10 @@
 -keep class android.** {*; }
 -keep class com.android.** {*; }
 
+# Generated black-reflection proxies (BR*) live in black.** and are only
+# reached reflectively; without this R8 strips them and BlackBoxCore class
+# init dies with NoClassDefFoundError (2026-12-21 CloneRoom retry loop).
+-keep class black.** { *; }
+-keep class top.niunaijun.blackreflection.** { *; }
+-keep class com.ldjx.accountmanager.CloneRoom* { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
