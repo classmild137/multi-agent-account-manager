@@ -153,7 +153,23 @@ class CloneRoomActivity : Activity() {
                 false
             }
             if (ok) {
-                runOnUiThread { finish() }
+                // launchApk returning true only means the intent was sent;
+                // verify the room process actually came up (Meta apps can
+                // die instantly inside a container).
+                Thread.sleep(2500)
+                val running = try {
+                    BlackBoxCore.isRunningApplication(MUSE_PACKAGE, roomUserId)
+                } catch (t: Throwable) { true }
+                if (running) {
+                    runOnUiThread { finish() }
+                } else {
+                    setState(
+                        "Muse resmi tertutup sendiri di room #$roomUserId (proses tidak jalan).\n" +
+                            "Coba buka lagi; kalau tetap tertutup, import ulang Muse.apk versi lain " +
+                            "atau pakai 🌐 Profil untuk akun ini.",
+                        "Coba buka lagi"
+                    ) { launchMuse(title) }
+                }
             } else {
                 setState(
                     "Muse resmi gagal dibuka di room #$roomUserId.\n" +
@@ -192,6 +208,7 @@ class CloneRoomActivity : Activity() {
                     dest.outputStream().use { output -> input.copyTo(output) }
                 } ?: throw IllegalStateException("cannot open selected file")
                 val info = packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
+                Log.i(TAG, "imported apk pkg=${info?.packageName} version=${info?.versionName} size=${dest.length()}")
                 if (info == null || info.packageName != MUSE_PACKAGE) {
                     dest.delete()
                     setState(
