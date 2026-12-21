@@ -1,6 +1,7 @@
 package com.ldjx.accountmanager
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.Application
 import android.content.ClipData
@@ -84,6 +85,34 @@ class CloneRoomApplication : Application() {
     // false ANR on every cold room start (GILANG diag 2026-12-21 p1).
     @Volatile private var lastHeartbeat = 0L
     @Volatile private var heartbeatArmed = false
+    @Volatile private var mainIdle = false
+    // Idle main looper is not a stall: stack is just
+    // MessageQueue.nativePollOnce/next + Looper.loop waiting for work.
+    // Heartbeat can still be delayed seconds when the process is
+    // backgrounded/frozen by Android (GILANG diag 2026-12-21 23:01,
+    // main idle, stall 8.6s, recovered 3ms). Only a main thread
+    // blocked in app/framework work is a real ANR signal.
+    private fun mainIsIdle(): Boolean {
+        if (mainIdle) return true
+        return try {
+            val frames = Looper.getMainLooper().thread.stackTrace
+            frames.isNotEmpty() && frames.take(6).all {
+                it.className.startsWith("android.os.MessageQueue") ||
+                    it.className.startsWith("android.os.Looper") ||
+                    it.className.startsWith("android.app.ActivityThread") ||
+                    it.className.startsWith("java.lang.reflect") ||
+                    it.className.startsWith("com.android.internal.os")
+            } && frames.any { it.methodName == "nativePollOnce" || it.methodName == "next" }
+        } catch (_: Throwable) { false }
+    }
+    private fun processInBackground(): Boolean = try {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        // > VISIBLE means background/cached: heartbeat delays are
+        // scheduling/freezer, not user-visible ANR.
+        info.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+    } catch (_: Throwable) { false }
     private val processStartElapsed = SystemClock.elapsedRealtime()
     private fun processSuffix(): String = try {
         val name = getProcessName() ?: return "main"
@@ -126,10 +155,22 @@ class CloneRoomApplication : Application() {
                 override fun run() {
                     lastHeartbeat = SystemClock.elapsedRealtime()
                     heartbeatArmed = true
+                    mainIdle = false
                     handler.postDelayed(this, 1000)
                 }
             }
             handler.post(beat)
+            // Idle handler: queue empty = main thread provably not
+            // blocked. Keep heartbeat fresh while idle so a delayed
+            // delayed-message in background never looks like a stall.
+            try {
+                Looper.getMainLooper().queue.addIdleHandler {
+                    mainIdle = true
+                    lastHeartbeat = SystemClock.elapsedRealtime()
+                    heartbeatArmed = true
+                    true // keep handler registered
+                }
+            } catch (_: Throwable) {}
             Thread {
                 var reportedAt = 0L
                 while (true) {
@@ -147,14 +188,28 @@ class CloneRoomApplication : Application() {
                     val uptime = SystemClock.elapsedRealtime() - processStartElapsed
                     val threshold = if (uptime < 20000) 8000L else 5000L
                     val stall = SystemClock.elapsedRealtime() - lastHeartbeat
+                    if (stall > threshold) {
+                        // Idle looper / background process: heartbeat
+                        // delay is scheduling, not ANR. Suppress and
+                        // reset so it cannot accumulate into a dialog.
+                        if (mainIsIdle() || processInBackground()) {
+                            lastHeartbeat = SystemClock.elapsedRealtime()
+                            continue
+                        }
+                    }
                     if (stall > threshold && SystemClock.elapsedRealtime() - reportedAt > 30000) {
                         reportedAt = SystemClock.elapsedRealtime()
                         try {
                             val first = captureStacks("detect", stall)
                             Thread.sleep(1000)
                             val stall2 = SystemClock.elapsedRealtime() - lastHeartbeat
-                            val second = if (stall2 > threshold) "\n" + captureStacks("still-stalled", stall2)
-                                else "\nrecovered stallMs=$stall2\n"
+                            // Recovered (or idle on recheck): not a
+                            // user-visible ANR, write nothing, no dialog.
+                            if (stall2 <= threshold || mainIsIdle()) {
+                                lastHeartbeat = SystemClock.elapsedRealtime()
+                                continue
+                            }
+                            val second = "\n" + captureStacks("still-stalled", stall2)
                             File(filesDir, "anr-diag-${processSuffix()}.txt")
                                 .writeText((first + second).take(40000))
                             Log.e(TAG, "ANR watchdog stall=${stall}ms proc=${processSuffix()}")
@@ -195,11 +250,15 @@ class CloneRoomApplication : Application() {
 
     private fun showLastCrashOnce() {
         try {
-            // Drop known false-positive ANR diags from the pre-arming
-            // watchdog (main thread NEW = looper never pumped) silently.
+            // Drop known false-positive ANR diags silently: pre-arming
+            // watchdog (main NEW) and idle-looper heartbeat delays
+            // (nativePollOnce + recovered) are not real ANRs.
             filesDir.listFiles { f -> f.name.startsWith("anr-diag") }?.forEach { f ->
                 try {
-                    if (f.readText().contains("main thread state=NEW")) f.delete()
+                    val t = f.readText()
+                    if (t.contains("main thread state=NEW") ||
+                        (t.contains("nativePollOnce") && t.contains("recovered"))
+                    ) f.delete()
                 } catch (_: Throwable) {}
             }
             val file = filesDir.listFiles { f ->
