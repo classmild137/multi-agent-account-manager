@@ -144,10 +144,54 @@ class CloneRoomActivity : Activity() {
         }.start()
     }
 
+    /**
+     * Single-room-at-a-time: two Muse container processes (each heavy,
+     * plus GMS) OOM/ANR the phone when a second account is installed or
+     * cold-started while the first stays warm. Stop every other room's
+     * Muse process before install/cold launch; room data and login on
+     * disk are untouched, reopening that account just cold-starts it.
+     */
+    private fun stopOtherRooms(reason: String) {
+        val others = prefs().all.entries
+            .filter { it.key.startsWith("room_") }
+            .mapNotNull { (it.value as? Int) }
+            .filter { it != roomUserId }
+            .distinct()
+        if (others.isEmpty()) return
+        val pidsBefore = roomPids()
+        for (other in others) {
+            try {
+                BlackBoxCore.get().stopPackage(MUSE_PACKAGE, other)
+                diag("stopOtherRoom room=$other reason=$reason")
+            } catch (t: Throwable) {
+                diag("stopOtherRoom room=$other failed ${t.javaClass.simpleName}:${t.message}")
+            }
+        }
+        var waited = 0
+        while (waited < 4000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
+            Thread.sleep(200); waited += 200
+        }
+        diag("stopOtherRooms done reason=$reason waitedMs=$waited availMemMb=${availMemMb()}")
+    }
+
+    private fun availMemMb(): Long = try {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.availMem / (1024 * 1024)
+    } catch (_: Throwable) { -1 }
+
+    private fun thisRoomRunning(): Boolean = try {
+        BlackBoxCore.isRunningApplication(MUSE_PACKAGE, roomUserId)
+    } catch (_: Throwable) { false }
+
     private fun installAndLaunch(title: String, apk: File) {
         setState("Muse Resmi — $title\nMenginstall Muse resmi ke room #$roomUserId… (sekali per akun)", null, null)
         Thread {
             try {
+                // Installing a second room while the first Muse stays
+                // warm is the ANR path: free its memory first.
+                stopOtherRooms("install")
                 val core = BlackBoxCore.get()
                 // Muse needs Google services (FCM etc.); best-effort GMS in-room.
                 try {
@@ -189,9 +233,13 @@ class CloneRoomActivity : Activity() {
             val launchStarted = System.currentTimeMillis()
             var running = false
             var attempt = 0
-            // attempt 0 = warm (only if a room process exists), then up to
-            // 2 clean-restart attempts.
-            val warmPossible = roomPids().isNotEmpty()
+            // attempt 0 = warm (only if THIS room is running; any :pN
+            // process may belong to another account's room), then up to
+            // 2 clean-restart attempts. Cold path stops other rooms
+            // first so two Muse processes never compete for RAM.
+            val warmPossible = thisRoomRunning()
+            if (!warmPossible) stopOtherRooms("cold-launch")
+            diag("launch warmPossible=$warmPossible availMemMb=${availMemMb()}")
             val maxAttempt = if (warmPossible) 2 else 1
             while (attempt <= maxAttempt && !running) {
                 val warm = attempt == 0 && warmPossible
@@ -226,7 +274,7 @@ class CloneRoomActivity : Activity() {
                 if (ok) {
                     // Warm: 4s to cover us. Cold start: 10s (Muse startup
                     // in container is heavy; do not kill it mid-start).
-                    val polls = if (warm) 16 else 40
+                    val polls = if (warm) 16 else 60
                     repeat(polls) {
                         if (!running) {
                             Thread.sleep(250)
@@ -265,21 +313,10 @@ class CloneRoomActivity : Activity() {
     } catch (_: Throwable) { emptySet() }
 
     private fun roomAlive(): Boolean {
-        try {
-            if (BlackBoxCore.isRunningApplication(MUSE_PACKAGE, roomUserId)) return true
-        } catch (t: Throwable) { /* fall through to OS signals */ }
-        return try {
-            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val procAlive = am.runningAppProcesses?.any {
-                it.processName.startsWith("$packageName:p")
-            } == true
-            val taskAlive = am.appTasks.any { task ->
-                val top = task.taskInfo.topActivity
-                top != null && top.packageName == packageName &&
-                    top.className.contains("ProxyActivity")
-            }
-            procAlive && taskAlive
-        } catch (t: Throwable) { false }
+        // Per-room signal only: any :pN process / ProxyActivity may be
+        // another account's room and must not count as this room alive.
+        if (thisRoomRunning()) return true
+        return coveredByRoom
     }
 
     private fun pickApk() {

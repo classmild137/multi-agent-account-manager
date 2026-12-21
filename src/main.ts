@@ -4131,7 +4131,16 @@ function renderAccountQuotaStrip(acc: AccountRecord, summary: SidebarQuotaSummar
     return html;
   }
   if (acc.providerId === "muse" && platform === "android") {
-    return `<div class="wx-quota-strip"><span class="wx-quota-bar"><i style="width:0%"></i></span><span class="wx-quota-text wx-quota-text-wide">Used —% · token belum terbaca</span><span class="wx-quota-text wx-quota-text-narrow">Used —%</span></div>`;
+    // Room-only accounts: usage lives behind the official app's own
+    // session inside the container and cannot be read without
+    // extracting credentials (never done). Manual Used % from the
+    // long-press menu is the honest fallback until a web session
+    // exists for this account.
+    const manual = Number(localStorage.getItem(`multideck_manual_used_${acc.uuid}`));
+    if (Number.isFinite(manual) && manual >= 0 && manual <= 100 && localStorage.getItem(`multideck_manual_used_${acc.uuid}`) !== null) {
+      return `<div class="wx-quota-strip"><span class="wx-quota-bar"><i style="width:${manual}%"></i></span><span class="wx-quota-text wx-quota-text-wide">Used ${manual}% · manual</span><span class="wx-quota-text wx-quota-text-narrow">Used ${manual}%</span></div>`;
+    }
+    return `<div class="wx-quota-strip"><span class="wx-quota-bar"><i style="width:0%"></i></span><span class="wx-quota-text wx-quota-text-wide">Used —% · token belum terbaca · long-press set manual</span><span class="wx-quota-text wx-quota-text-narrow">Used —%</span></div>`;
   }
   return "";
 }
@@ -23772,6 +23781,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         wrap.className = "md-longpress-menu";
         wrap.innerHTML = `<div class="md-lp-sheet"><div class="md-lp-title"></div>
           <button data-lp="rename" type="button">✏️ Set email / rename / settings</button>
+          <button data-lp="used" type="button">📊 Set Used % token (manual)</button>
           <button data-lp="proxy" type="button">🌐 Proxy for this account</button>
           <button data-lp="delete" class="danger" type="button">🗑️ Delete account</button>
           <button data-lp="cancel" type="button">Cancel</button></div>`;
@@ -23781,6 +23791,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           if (!act && ev.target !== wrap) return;
           wrap.remove();
           if (act === "rename") await setModal({ kind: "rename", account: acc, draft: acc.autoAlias ? "" : acc.alias, proxyDraft: acc.proxyUrl ?? "", proxyViaRelayDraft: Boolean(acc.proxyViaRelay), proxyPoolIdDraft: acc.proxyPoolId ?? "", proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "", timezoneDraft: acc.timezone ?? "", cookieDraft: "", lightweightChat: Boolean(acc.lightweightChat), chromeDocked: acc.chromeDocked !== false });
+          else if (act === "used") {
+            const cur = localStorage.getItem(`multideck_manual_used_${acc.uuid}`) ?? "";
+            const v = window.prompt("Used token % untuk akun ini (0-100, kosongkan untuk hapus):", cur);
+            if (v !== null) {
+              const n = Number(v.trim());
+              if (v.trim() === "") localStorage.removeItem(`multideck_manual_used_${acc.uuid}`);
+              else if (Number.isFinite(n) && n >= 0 && n <= 100) localStorage.setItem(`multideck_manual_used_${acc.uuid}`, String(Math.round(n)));
+              render();
+            }
+          }
           else if (act === "proxy") { mobileTab = "proxy"; render(); }
           else if (act === "delete") await setModal({ kind: "remove", account: acc });
         });
