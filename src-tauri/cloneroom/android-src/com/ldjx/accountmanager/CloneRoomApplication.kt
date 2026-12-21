@@ -7,6 +7,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.PrintWriter
@@ -63,7 +65,44 @@ class CloneRoomApplication : Application() {
         } catch (t: Throwable) {
             Log.e(TAG, "BlackBoxCore.doCreate failed", t)
         }
+        startAnrWatchdog()
         showLastCrashOnce()
+    }
+
+    // ANR watchdog: heartbeat on main looper, background thread captures the
+    // main-thread stack if it stalls >6s (e.g. CloneRoom reopen black
+    // screen). Written to anr-diag.txt and shown next launch with Copy.
+    @Volatile private var lastHeartbeat = System.currentTimeMillis()
+    private fun startAnrWatchdog() {
+        try {
+            val handler = Handler(Looper.getMainLooper())
+            val beat = object : Runnable {
+                override fun run() {
+                    lastHeartbeat = System.currentTimeMillis()
+                    handler.postDelayed(this, 1000)
+                }
+            }
+            handler.post(beat)
+            Thread {
+                var reportedAt = 0L
+                while (true) {
+                    Thread.sleep(2000)
+                    val stall = System.currentTimeMillis() - lastHeartbeat
+                    if (stall > 6000 && System.currentTimeMillis() - reportedAt > 30000) {
+                        reportedAt = System.currentTimeMillis()
+                        try {
+                            val main = Looper.getMainLooper().thread
+                            val stack = main.stackTrace.joinToString("\n") { "  at $it" }
+                            val proc = try { getProcessName() } catch (_: Throwable) { "?" }
+                            File(filesDir, ANR_FILE).writeText(
+                                "time=${System.currentTimeMillis()} proc=$proc stallMs=$stall\n$stack".take(6000)
+                            )
+                            Log.e(TAG, "ANR watchdog stall=${stall}ms proc=$proc")
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }.apply { isDaemon = true; name = "multideck-anr-watchdog" }.start()
+        } catch (_: Throwable) {}
     }
 
     // Crash capture (2026-12-20): force-close on open with no visible cause.
@@ -96,8 +135,13 @@ class CloneRoomApplication : Application() {
 
     private fun showLastCrashOnce() {
         try {
-            val file = File(filesDir, CRASH_FILE)
-            if (!file.exists()) return
+            val crashFile = File(filesDir, CRASH_FILE)
+            val anrFile = File(filesDir, ANR_FILE)
+            val file = when {
+                crashFile.exists() -> crashFile
+                anrFile.exists() -> anrFile
+                else -> return
+            }
             val text = try { file.readText().take(4000) } catch (_: Throwable) { return }
             if (text.isBlank()) return
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -138,5 +182,6 @@ class CloneRoomApplication : Application() {
     companion object {
         private const val TAG = "CloneRoomApp"
         private const val CRASH_FILE = "last-crash.txt"
+        private const val ANR_FILE = "anr-diag.txt"
     }
 }

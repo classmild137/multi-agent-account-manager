@@ -12,6 +12,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import top.niunaijun.blackbox.BlackBoxCore
 
 /**
@@ -29,6 +30,7 @@ class CloneRoomActivity : Activity() {
     private var roomUserId: Int = -1
     @Volatile private var coveredByRoom = false
     @Volatile private var launchInFlight = false
+    private val prepareInFlight = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,8 +93,24 @@ class CloneRoomActivity : Activity() {
         }
     }
 
+    private fun diag(event: String) {
+        try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val procs = am.runningAppProcesses?.filter { it.processName.startsWith(packageName) }
+                ?.joinToString(",") { "${it.processName}:${it.pid}" } ?: "?"
+            val top = try { am.appTasks.firstOrNull()?.taskInfo?.topActivity?.className } catch (_: Throwable) { null }
+            val f = File(filesDir, "cloneroom-diag.txt")
+            val line = "${System.currentTimeMillis()} room=$roomUserId $event procs=[$procs] top=$top\n"
+            val old = if (f.exists()) f.readText().takeLast(6000) else ""
+            f.writeText(old + line)
+            Log.i(TAG, line.trim())
+        } catch (_: Throwable) {}
+    }
+
     private fun prepareRoom() {
+        if (!prepareInFlight.compareAndSet(false, true)) return
         if (accountUuid.isEmpty()) {
+            prepareInFlight.set(false)
             setState("CloneRoom: missing account id.", null, null)
             return
         }
@@ -114,10 +132,12 @@ class CloneRoomActivity : Activity() {
                             "Pilih file Muse.apk sekali saja; MultiDeck menyimpannya untuk semua room akun.",
                         "Import Muse.apk"
                     ) { pickApk() }
+                    prepareInFlight.set(false)
                     return@Thread
                 }
                 installAndLaunch(title, apk)
             } catch (t: Throwable) {
+                prepareInFlight.set(false)
                 Log.e(TAG, "prepareRoom failed", t)
                 setState("CloneRoom gagal menyiapkan room:\n${describe(t)}", "Coba lagi") { prepareRoom() }
             }
@@ -147,8 +167,10 @@ class CloneRoomActivity : Activity() {
                             "APK mungkin tidak cocok dengan container. Coba import ulang Muse.apk yang lain.",
                         "Import Muse.apk lain"
                     ) { pickApk() }
+                    prepareInFlight.set(false)
                 }
             } catch (t: Throwable) {
+                prepareInFlight.set(false)
                 Log.e(TAG, "install failed", t)
                 setState("Install Muse ke room gagal: ${t.message}", "Coba lagi") { prepareRoom() }
             }
@@ -156,52 +178,83 @@ class CloneRoomActivity : Activity() {
     }
 
     private fun launchMuse(title: String) {
+        // Reopen ANR fix: a stale room process/task record (Muse used, backed
+        // out, process later died or wedged) makes Bcore relaunch into a dead
+        // proxy activity -> black screen + ANR. Always clean-restart the room
+        // process before launch. stopPackage only kills the process; room
+        // data/login on disk is untouched.
         setState("Muse Resmi — $title\nMembuka Muse resmi di room #$roomUserId…", null, null)
-        coveredByRoom = false
-        launchInFlight = true
         Thread {
-            val ok = try {
-                BlackBoxCore.get().launchApk(MUSE_PACKAGE, roomUserId)
-            } catch (t: Throwable) {
-                Log.e(TAG, "launch failed", t)
-                false
-            }
-            if (ok) {
-                // launchApk returning true only means the intent was sent;
-                // verify the room actually came up (Meta apps can die
-                // instantly inside a container). isRunningApplication alone
-                // false-negatives (taskAffinity need not contain the package
-                // name), so accept any real signal: covered foreground, a
-                // live :pN room process, or a proxy activity in our task.
-                var running = false
-                repeat(12) {
-                    if (!running) {
-                        Thread.sleep(500)
-                        running = coveredByRoom || roomAlive()
+            var attempt = 0
+            var running = false
+            while (attempt < 2 && !running) {
+                attempt++
+                val pidsBefore = roomPids()
+                try {
+                    diag("clean-restart attempt=$attempt")
+                    BlackBoxCore.get().stopPackage(MUSE_PACKAGE, roomUserId)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "stopPackage before launch failed", t)
+                    diag("stopPackage failed ${t.javaClass.simpleName}:${t.message}")
+                }
+                // Wait until the old room processes are really gone (max 3s)
+                // so launch cannot attach to a dying/stale process.
+                var waited = 0
+                while (waited < 3000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
+                    Thread.sleep(300); waited += 300
+                }
+                if (waited == 0) Thread.sleep(600)
+                coveredByRoom = false
+                launchInFlight = true
+                val ok = try {
+                    BlackBoxCore.get().launchApk(MUSE_PACKAGE, roomUserId)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "launch failed", t)
+                    diag("launchApk threw ${t.javaClass.simpleName}:${t.message}")
+                    false
+                }
+                diag("launchApk attempt=$attempt ok=$ok")
+                if (ok) {
+                    // Poll off the main thread; covered foreground is the
+                    // strongest signal, OS/Bcore signals are fallbacks.
+                    repeat(20) {
+                        if (!running) {
+                            Thread.sleep(500)
+                            // Fresh PID (not present before clean restart)
+                            // or actually covering us; stale proxy/task
+                            // records alone do not count as alive.
+                            running = coveredByRoom ||
+                                (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive())
+                        }
                     }
                 }
                 launchInFlight = false
-                if (running) {
-                    runOnUiThread { finish() }
-                } else {
-                    setState(
-                        "Muse resmi tertutup sendiri di room #$roomUserId (proses tidak jalan).\n" +
-                            "Coba buka lagi; kalau tetap tertutup, import ulang Muse.apk versi lain " +
-                            "atau pakai 🌐 Profil untuk akun ini.",
-                        "Coba buka lagi"
-                    ) { launchMuse(title) }
+                diag("attempt=$attempt running=$running covered=$coveredByRoom")
+                if (!running && attempt == 1) {
+                    setState("Muse Resmi — $title\nRoom belum merespons, restart bersih sekali lagi…", null, null)
                 }
+            }
+            prepareInFlight.set(false)
+            if (running) {
+                runOnUiThread { if (!isFinishing) finish() }
             } else {
-                launchInFlight = false
+                val tail = try {
+                    File(filesDir, "cloneroom-diag.txt").readText().takeLast(1200)
+                } catch (_: Throwable) { "" }
                 setState(
-                    "Muse resmi gagal dibuka di room #$roomUserId.\n" +
-                        "Kemungkinan aplikasi Meta menolak jalan di container. " +
-                        "Akun ini tetap bisa dipakai lewat tampilan web MultiDeck.",
+                    "Muse resmi tidak merespons di room #$roomUserId setelah restart bersih.\n" +
+                        "Login tetap tersimpan. Coba buka lagi, atau pakai 🌐 Profil.\n\nDiag:\n$tail",
                     "Coba buka lagi"
-                ) { launchMuse(title) }
+                ) { prepareRoom() }
             }
         }.start()
     }
+
+    private fun roomPids(): Set<Int> = try {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        am.runningAppProcesses?.filter { it.processName.startsWith("$packageName:p") }
+            ?.map { it.pid }?.toSet() ?: emptySet()
+    } catch (_: Throwable) { emptySet() }
 
     private fun roomAlive(): Boolean {
         try {
