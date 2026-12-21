@@ -9637,7 +9637,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       : t("账号设置");
     const chromeOnlyAdd =
       creating && targetProviderId === "muse" && platform === "windows" && modal.chromeOnly !== false;
-    const aliasPlaceholder = !creating && modal.kind === "rename" && modal.account.providerId === "muse"
+    const aliasPlaceholder = creating && targetProviderId === "muse" && platform === "android"
+      ? "Email akun Muse (tampil di kartu, isi sebelum login room)"
+      : !creating && modal.kind === "rename" && modal.account.providerId === "muse"
       ? "Email akun (tampil di kartu) / nama akun"
       : chromeOnlyAdd
       ? t("账号标签 / 邮箱（左侧列表显示用）")
@@ -24022,6 +24024,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const targetPid = resolveElementProviderId(row, provider.id);
       if (state.platform === "android" && targetPid === "muse") {
         const acc = state.accounts.find((a) => a.providerId === targetPid && a.uuid === uuid);
+        // Email cannot be auto-read from the room (official app's
+        // private account data; extracting it = credential scraping).
+        // Prompt once before first room open if card has no email yet.
+        if (acc && !/@/.test(acc.alias) && !localStorage.getItem(`multideck_email_prompted_${uuid}`)) {
+          localStorage.setItem(`multideck_email_prompted_${uuid}`, "1");
+          const email = window.prompt("Email akun Muse ini (tampil di kartu, boleh kosong):", "");
+          if (email && /@/.test(email.trim())) {
+            await callCommand("rename_account", { providerId: targetPid, uuid, alias: email.trim(), proxyUrl: acc.proxyUrl ?? "", timezone: acc.timezone ?? "", proxyPoolId: acc.proxyPoolId ?? "", proxyPoolNodeId: acc.proxyPoolNodeId ?? "", proxyViaRelay: Boolean(acc.proxyViaRelay) }).catch(() => {});
+          }
+        }
         try { await invoke("open_clone_room", { uuid, label: acc?.alias || uuid, action: "open" }); }
         catch (err) { if (snapshot) { snapshot = { ...snapshot, notice: String(err) }; render(); } }
         return;
