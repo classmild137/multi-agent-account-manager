@@ -72,6 +72,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.webkit:webkit:1.18.0")
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261214154921")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation(project(":tauri-android"))
 }

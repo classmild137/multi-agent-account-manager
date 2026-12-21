@@ -5025,7 +5025,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
                 ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn" style="background:#2563eb;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Muse Resmi</button>` : ""}
-                ${state.platform === "android" ? `<button class="wx-pin-btn" style="background:#0f766e;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-open-browser-uuid="${escapeHtml(acc.uuid)}" title="Profil browser akun ini (cookie/login terpisah)" type="button">🌐 Profil</button>` : ""}
+                ${state.platform === "android" ? `<button class="wx-pin-btn" style="background:#0f766e;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-open-browser-uuid="${escapeHtml(acc.uuid)}" title="Profil browser akun ini (cookie/login terpisah)" type="button">🌐 Profil</button>
+                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn" style="background:#7c3aed;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-gecko-uuid="${escapeHtml(acc.uuid)}" data-gecko-label="${escapeHtml(acc.alias || acc.uuid)}" title="Gecko (Firefox) profil akun ini, login baru" type="button">🦎 Gecko</button>` : ""}` : ""}
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
@@ -23596,6 +23597,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-gecko-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.geckoUuid;
+      if (!uuid) return;
+      try {
+        await invoke("open_clone_room", {
+          uuid,
+          label: btn.dataset.geckoLabel || uuid,
+          action: "gecko",
+        });
+      } catch (err) {
+        if (snapshot) {
+          snapshot = { ...snapshot, notice: String(err) };
+          render();
+        }
+      }
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-refresh-usage-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();

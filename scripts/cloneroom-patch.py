@@ -34,7 +34,7 @@ if tauri_settings.exists():
     if "jitpack" not in ts:
         ts = ts.replace(
             "repositories {",
-            "repositories {\n        maven { url 'https://www.jitpack.io' }",
+            "repositories {\n        maven { url 'https://www.jitpack.io' }\n        maven { url 'https://maven.mozilla.org/maven2' }",
             1,
         )
         tauri_settings.write_text(ts)

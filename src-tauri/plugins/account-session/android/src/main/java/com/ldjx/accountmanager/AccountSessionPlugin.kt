@@ -271,6 +271,15 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         // start it by class name so the stable build compiles without it.
         try {
             val args = invoke.parseArgs(CloneRoomArgs::class.java)
+            if (args.action == "gecko") {
+                val geckoIntent = Intent(activity, GeckoAccountActivity::class.java).apply {
+                    putExtra("gecko_uuid", args.uuid)
+                    putExtra("gecko_label", args.label)
+                }
+                activity.startActivity(geckoIntent)
+                invoke.resolve(JSObject())
+                return
+            }
             val intent = Intent().apply {
                 setClassName(activity.packageName, "com.ldjx.accountmanager.CloneRoomActivity")
                 putExtra("cloneroom_uuid", args.uuid)
