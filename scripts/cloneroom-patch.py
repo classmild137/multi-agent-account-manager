@@ -35,7 +35,6 @@ if tauri_settings.exists():
         ts = ts.replace(
             "repositories {",
             "repositories {\n        maven { url 'https://www.jitpack.io' }\n        maven { url 'https://maven.mozilla.org/maven2' }",
-            1,
         )
         tauri_settings.write_text(ts)
     print("tauri.settings.gradle:\n", tauri_settings.read_text())
