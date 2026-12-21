@@ -167,6 +167,15 @@ const APP_COMMANDS: &[&str] = &[
   "test_mcp_server",
   "pick_local_attachment_files",
   "stop_group_relay",
+  "open_clone_room",
+  "build_diagnostic_preview",
+  "convert_heic_to_jpeg",
+  "export_diagnostic_bundle",
+  "get_desktop_queue_status",
+  "read_clipboard_image",
+  "record_client_diagnostic_log",
+  "record_telemetry_feature",
+  "submit_diagnostic_report",
 ];
 
 fn inject_local_build_env() {
