@@ -50,6 +50,7 @@ jobs:
               settings.pluginManagement {
                   repositories {
                       maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }
+                      maven { url 'https://maven.mozilla.org/maven2' }
                       gradlePluginPortal()
                       google()
                       mavenCentral()
@@ -58,6 +59,7 @@ jobs:
               settings.dependencyResolutionManagement {
                   repositories {
                       maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }
+                      maven { url 'https://maven.mozilla.org/maven2' }
                   }
               }
           }
