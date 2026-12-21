@@ -9,6 +9,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -95,7 +96,7 @@ class GeckoAccountActivity : Activity() {
                 }
                 override fun onLoadRequest(
                     session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest
-                ): GeckoResult<GeckoSession.NavigationDelegate.AllowOrDeny>? = GeckoResult.allow()
+                ): GeckoResult<AllowOrDeny>? = GeckoResult.allow()
             }
             s.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStart(session: GeckoSession, url: String) {
