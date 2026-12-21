@@ -24010,6 +24010,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     row.addEventListener("mouseleave", clearHoverPrewarmTimer);
     row.addEventListener("mousedown", clearHoverPrewarmTimer);
+    // Android Muse: start room launch on pointerdown (not click release)
+    // so switching feels instant; click handler skips if already started.
+    row.addEventListener("pointerdown", (ev) => {
+      if (state.platform !== "android") return;
+      const uuid = row.dataset.switchUuid;
+      if (!uuid || resolveElementProviderId(row, provider.id) !== "muse") return;
+      if ((ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id]")) return;
+      const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid);
+      if (acc && !/@/.test(acc.alias) && !localStorage.getItem(`multideck_email_prompted_${uuid}`)) return;
+      row.dataset.cloneRoomStarted = String(Date.now());
+      row.classList.add("clone-room-opening");
+      void invoke("open_clone_room", { uuid, label: acc?.alias || uuid, action: "open" })
+        .catch((err) => { if (snapshot) { snapshot = { ...snapshot, notice: String(err) }; render(); } })
+        .finally(() => row.classList.remove("clone-room-opening"));
+    });
 
     row.addEventListener("click", async (ev) => {
       if (
@@ -24023,6 +24038,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!uuid) return;
       const targetPid = resolveElementProviderId(row, provider.id);
       if (state.platform === "android" && targetPid === "muse") {
+        if (row.dataset.cloneRoomStarted && Date.now() - Number(row.dataset.cloneRoomStarted) < 1500) return;
         const acc = state.accounts.find((a) => a.providerId === targetPid && a.uuid === uuid);
         // Email cannot be auto-read from the room (official app's
         // private account data; extracting it = credential scraping).

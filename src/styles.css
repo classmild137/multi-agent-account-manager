@@ -15485,3 +15485,5 @@ body.wx-split-dragging {
 .md-lp-title{font-weight:800;font-size:17px;padding:4px 6px 10px;word-break:break-all}
 .md-lp-sheet button{background:rgba(255,255,255,.08);color:#fff;border:0;border-radius:14px;padding:15px;text-align:left;font-size:16px}
 .md-lp-sheet button.danger{color:#f87171}
+
+.clone-room-opening{opacity:.65;transform:scale(.99);transition:opacity .12s,transform .12s}

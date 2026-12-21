@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,10 +48,12 @@ class CloneRoomActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
         actionButton = Button(this).apply { textSize = 16f }
+        val spinner = ProgressBar(this).apply { isIndeterminate = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
+            addView(spinner)
             addView(status)
             addView(actionButton)
         }
@@ -145,21 +148,43 @@ class CloneRoomActivity : Activity() {
     }
 
     /**
-     * Single-room-at-a-time: two Muse container processes (each heavy,
-     * plus GMS) OOM/ANR the phone when a second account is installed or
-     * cold-started while the first stays warm. Stop every other room's
-     * Muse process before install/cold launch; room data and login on
-     * disk are untouched, reopening that account just cold-starts it.
+     * Adaptive warm-keep: two Muse container processes OOM/ANR a low-RAM
+     * phone (second-account crash), but stopping the previous room on
+     * every switch forces a slow cold start. Keep the most recent other
+     * room warm only when RAM headroom is clearly high; otherwise stop
+     * all others (previous safe behavior). Install always stops all.
+     * Room data/login on disk are never touched.
      */
+    private fun keepOtherBudget(reason: String): Int {
+        if (reason == "install") return 0
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo(); am.getMemoryInfo(info)
+        val availMb = info.availMem / (1024 * 1024)
+        val keep = if (!info.lowMemory && availMb >= 2200) 1 else 0
+        diag("warmBudget reason=$reason availMemMb=$availMb lowMemory=${info.lowMemory} keepOthers=$keep")
+        return keep
+    }
+
+    private fun touchWarmOrder() {
+        val order = prefs().getString("warm_order", "").orEmpty()
+            .split(",").mapNotNull { it.toIntOrNull() }.filter { it != roomUserId }
+        prefs().edit().putString("warm_order", (listOf(roomUserId) + order).take(4).joinToString(",")).apply()
+    }
+
     private fun stopOtherRooms(reason: String) {
+        val keep = keepOtherBudget(reason)
+        val order = prefs().getString("warm_order", "").orEmpty()
+            .split(",").mapNotNull { it.toIntOrNull() }
         val others = prefs().all.entries
             .filter { it.key.startsWith("room_") }
             .mapNotNull { (it.value as? Int) }
             .filter { it != roomUserId }
             .distinct()
-        if (others.isEmpty()) return
+            .sortedBy { val i = order.indexOf(it); if (i < 0) Int.MAX_VALUE else i }
+        val toStop = others.drop(keep)
+        if (toStop.isEmpty()) { diag("stopOtherRooms none reason=$reason kept=${others.take(keep)}"); return }
         val pidsBefore = roomPids()
-        for (other in others) {
+        for (other in toStop) {
             try {
                 BlackBoxCore.get().stopPackage(MUSE_PACKAGE, other)
                 diag("stopOtherRoom room=$other reason=$reason")
@@ -168,10 +193,10 @@ class CloneRoomActivity : Activity() {
             }
         }
         var waited = 0
-        while (waited < 4000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
-            Thread.sleep(200); waited += 200
+        while (waited < 2500 && roomPids().intersect(pidsBefore).isNotEmpty()) {
+            Thread.sleep(100); waited += 100
         }
-        diag("stopOtherRooms done reason=$reason waitedMs=$waited availMemMb=${availMemMb()}")
+        diag("stopOtherRooms done reason=$reason waitedMs=$waited kept=${others.take(keep)} availMemMb=${availMemMb()}")
     }
 
     private fun availMemMb(): Long = try {
@@ -254,8 +279,8 @@ class CloneRoomActivity : Activity() {
                         diag("stopPackage failed ${t.javaClass.simpleName}:${t.message}")
                     }
                     var waited = 0
-                    while (waited < 3000 && roomPids().intersect(pidsBefore).isNotEmpty()) {
-                        Thread.sleep(150); waited += 150
+                    while (waited < 2500 && roomPids().intersect(pidsBefore).isNotEmpty()) {
+                        Thread.sleep(100); waited += 100
                     }
                     if (waited == 0) Thread.sleep(300)
                 } else {
@@ -274,10 +299,10 @@ class CloneRoomActivity : Activity() {
                 if (ok) {
                     // Warm: 4s to cover us. Cold start: 10s (Muse startup
                     // in container is heavy; do not kill it mid-start).
-                    val polls = if (warm) 16 else 60
+                    val polls = if (warm) 30 else 100
                     repeat(polls) {
                         if (!running) {
-                            Thread.sleep(250)
+                            Thread.sleep(100)
                             running = coveredByRoom ||
                                 (roomPids().subtract(pidsBefore).isNotEmpty() && roomAlive()) ||
                                 (warm && roomAlive())
@@ -291,6 +316,7 @@ class CloneRoomActivity : Activity() {
                 }
             }
             prepareInFlight.set(false)
+            if (running) touchWarmOrder()
             if (running) {
                 runOnUiThread { if (!isFinishing) finish() }
             } else {
