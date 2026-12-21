@@ -15455,3 +15455,28 @@ body.wx-split-dragging {
   gap: 8px;
   font-size: 12px;
 }
+
+/* MultiDeck account card + proxy tab */
+.md-open-btn{background:#2563eb;color:#fff!important;font-weight:700;border-radius:999px;padding:6px 14px}
+.wx-mobile .md-account-card{align-items:flex-start;padding:14px}
+.wx-mobile .md-account-card .wx-chat-avatar{width:52px;height:52px;flex:0 0 52px;border-radius:16px;overflow:visible}
+.wx-mobile .md-account-card .wx-avatar-img{border-radius:16px}
+.wx-mobile .md-account-card .wx-chat-name{font-size:16px;font-weight:700}
+.wx-mobile .md-account-card .wx-brand-tag{background:rgba(37,99,235,.18);color:#93c5fd}
+.wx-mobile .md-account-card .wx-chat-sub{margin-top:2px}
+.wx-mobile .md-account-card .wx-quota-strip{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.wx-mobile .md-account-card .wx-quota-bar{flex:1 1 90px;height:7px}
+.wx-mobile .md-account-card .wx-quota-text{font-weight:700}
+.wx-mobile .md-account-card .wx-quota-reset{opacity:.65;font-size:12px}
+.md-proxy-tab{padding:16px 14px 96px;display:flex;flex-direction:column;gap:14px;overflow-y:auto}
+.md-proxy-head h2{margin:0;font-size:24px}.md-proxy-head p{opacity:.7;margin:4px 0 0}
+.md-proxy-card{background:rgba(127,127,127,.10);border:1px solid rgba(127,127,127,.22);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.md-proxy-card h3{margin:0}.md-proxy-hint{opacity:.65;font-size:13px;margin:0}
+.md-proxy-file-btn{display:block;text-align:center;padding:14px;border:1.5px dashed rgba(127,127,127,.5);border-radius:14px;font-weight:700;cursor:pointer}
+.md-proxy-textarea{width:100%;box-sizing:border-box}
+.md-proxy-primary{background:#2563eb;color:#fff;border:0;border-radius:14px;padding:14px;font-weight:800;font-size:16px}
+.md-proxy-secondary{background:transparent;color:inherit;border:1px solid rgba(127,127,127,.4);border-radius:14px;padding:12px;font-weight:700}
+.md-proxy-msg{font-size:14px;line-height:1.45}
+.md-proxy-assign{display:flex;flex-direction:column;gap:6px;padding:10px 0;border-bottom:1px solid rgba(127,127,127,.15)}
+.md-proxy-acc{font-weight:700;word-break:break-all}
+.md-proxy-pool{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(127,127,127,.15)}

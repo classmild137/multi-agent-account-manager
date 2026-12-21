@@ -2600,7 +2600,7 @@ let optimisticSwitching: AccountKey | null = null;
 let busy = false;
 let viewMode: "provider" | "groups" = "provider";
 let mobileGroupListOpen = false;
-type MobileTab = "messages" | "contacts" | "me";
+type MobileTab = "messages" | "proxy" | "contacts" | "me";
 let mobileTab: MobileTab = "messages";
 let mobileQuickMenuOpen = false;
 let mobileContactQuery = "";
@@ -4977,7 +4977,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     const id = `acc:${acc.providerId}:${acc.uuid}`;
     const pinned = desktopPinnedIds.has(id);
     const isAlertSub = presence.state === "offline" || presence.state === "limited";
-    let preview = lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
+    let preview = acc.providerId === "muse" && state.platform === "android" ? "Isolated Muse room · tap to open" : lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
     if (presence.state === "offline") {
       preview = pageError ? tBackend(pageError) : t("登录态失效，请重登");
     } else if (presence.state === "limited" && !lastDirect) {
@@ -4989,7 +4989,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     } else if (!sidebarQuota && acc.quotaText) {
       preview = tBackend(acc.quotaText);
     } else if (sidebarQuota) {
-      preview = lightweight ? t("点击开始对话") : t("点击打开会话");
+      preview = acc.providerId === "muse" && state.platform === "android" ? "Isolated Muse room · tap to open" : lightweight ? t("点击开始对话") : t("点击打开会话");
     }
     const latestDirectTs = latestMessageTimestamp(directChat?.messages);
     const timeMs = latestDirectTs || acc.createdAtMs;
@@ -5010,22 +5010,20 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
             const av = resolveAccountAvatarUrl(acc);
             return `<div class="wx-chat-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
             ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
-            <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>`;
           })()}
           <div class="wx-chat-body">
             <div class="wx-chat-top">
               <span class="wx-chat-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
+              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${acc.providerId === "muse" && state.platform === "android" ? " · Isolated" : lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn" style="background:#2563eb;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Muse Resmi</button>` : ""}
-                ${state.platform === "android" ? `<button class="wx-pin-btn" style="background:#0f766e;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-open-browser-uuid="${escapeHtml(acc.uuid)}" title="Profil browser akun ini (cookie/login terpisah)" type="button">🌐 Profil</button>` : ""}
+                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn md-open-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Open Muse</button>` : ""}
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
@@ -12383,7 +12381,6 @@ function renderAccountRowHtml(
           ` : ""}
           ${state.platform === "android" && acc.providerId === "muse" ? `
             <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" aria-label="Muse Resmi" type="button">${ICON_BOLT}</button>
-            <button class="wx-pin-btn" style="background:#0f766e;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-open-browser-uuid="${escapeHtml(acc.uuid)}" title="Profil browser akun ini" type="button">🌐 Profil</button>
           ` : ""}
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-inline-rename-uuid="${escapeHtml(acc.uuid)}" title="Rename account" aria-label="Rename account" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
@@ -12551,7 +12548,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     const pageError = findAccountPageError(state, acc);
     const isAlertSub = presence.state === "offline" || presence.state === "limited";
     const sidebarQuota = buildSidebarQuotaSummary(acc, presence, quotaState);
-    let preview = lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
+    let preview = acc.providerId === "muse" && state.platform === "android" ? "Isolated Muse room · tap to open" : lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
     if (presence.state === "offline") {
       preview = pageError ? tBackend(pageError) : t("登录态失效，请重登");
     } else if (presence.state === "limited" && !lastMsg) {
@@ -12569,7 +12566,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     } else if (!sidebarQuota && acc.quotaText) {
       preview = tBackend(acc.quotaText);
     } else if (sidebarQuota) {
-      preview = lightweight ? t("点击开始对话") : t("点击打开会话");
+      preview = acc.providerId === "muse" && state.platform === "android" ? "Isolated Muse room · tap to open" : lightweight ? t("点击开始对话") : t("点击打开会话");
     }
 
     const latestDirectTs = latestMessageTimestamp(directChat?.messages);
@@ -12586,27 +12583,25 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       timeMs: latestDirectTs || acc.createdAtMs,
       activityMs,
       html: `
-        <div class="wx-chat-row wx-mob-chat-row ${active ? "active" : ""} ${pinned ? "pinned" : ""} ${switching ? "switching" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
+        <div class="wx-chat-row wx-mob-chat-row md-account-card ${active ? "active" : ""} ${pinned ? "pinned" : ""} ${switching ? "switching" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
           ${(() => {
             const av = resolveAccountAvatarUrl(acc);
             return `<div class="wx-chat-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
             ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
-            <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>`;
           })()}
           <div class="wx-chat-body">
             <div class="wx-chat-top">
               <span class="wx-chat-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
+              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${acc.providerId === "muse" && state.platform === "android" ? " · Isolated" : lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
               <span class="wx-chat-sub-ops">
                 <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn" style="background:#2563eb;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Muse Resmi</button>` : ""}
-                ${state.platform === "android" ? `<button class="wx-pin-btn" style="background:#0f766e;color:#fff;font-weight:700" data-provider-id="${escapeHtml(acc.providerId)}" data-open-browser-uuid="${escapeHtml(acc.uuid)}" title="Profil browser akun ini (cookie/login terpisah)" type="button">🌐 Profil</button>` : ""}
+                ${state.platform === "android" && acc.providerId === "muse" ? `<button class="wx-pin-btn md-open-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-cloneroom-uuid="${escapeHtml(acc.uuid)}" data-cloneroom-label="${escapeHtml(acc.alias || acc.uuid)}" title="Muse Resmi (room akun ini)" type="button">⚡ Open Muse</button>` : ""}
                 ${
                   presence.state === "offline"
                     ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>`
@@ -12767,6 +12762,54 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     ${conflictsHtml}
     <div class="mobile-im-scroll">${bodyHtml}</div>
   `;
+}
+
+let proxyImportText = "";
+let proxyImportName = "Imported nodes";
+let proxyImportMsg = "";
+let proxyImportBusy = false;
+
+function renderMobileProxyTab(state: ManagerSnapshot): string {
+  const pools = state.proxyPools ?? [];
+  const museAccounts = state.accounts.filter((a) => a.providerId === "muse");
+  const nodeOptions = pools.flatMap((pl) => [
+    ...(pl.subscriptionNodes ?? []).filter((n) => n.enabled).map((n) => ({
+      value: `${pl.id}|${n.id}`, label: `[${n.protocol.toUpperCase()}] ${n.name} · ${pl.name}`,
+    })),
+    ...(pl.proxies.length ? [{ value: `${pl.id}|`, label: `[Proxy/Webshare] ${pl.name} (${pl.proxies.length})` }] : []),
+  ]);
+  return `
+  <div class="md-proxy-tab">
+    <div class="md-proxy-head"><h2>Proxy</h2><p>Import node, lalu tetapkan per akun. Tiap akun rutenya sendiri.</p></div>
+    <section class="md-proxy-card">
+      <h3>Import .txt</h3>
+      <p class="md-proxy-hint">Satu link per baris: vless:// · vmess:// · ssh://user:pass@vps:22 (VPS) · Webshare host:port:user:pass</p>
+      <input id="md-proxy-pool-name" class="modal-input" value="${escapeHtml(proxyImportName)}" placeholder="Nama pool" />
+      <label class="md-proxy-file-btn">📄 Pilih file .txt<input id="md-proxy-file" type="file" accept=".txt,text/plain" hidden /></label>
+      <textarea id="md-proxy-import-text" class="modal-input md-proxy-textarea" rows="5" placeholder="atau paste link di sini, satu per baris">${escapeHtml(proxyImportText)}</textarea>
+      <button id="md-proxy-import-btn" class="md-proxy-primary" type="button" ${proxyImportBusy ? "disabled" : ""}>${proxyImportBusy ? "Importing…" : "Import nodes"}</button>
+      ${proxyImportMsg ? `<div class="md-proxy-msg">${escapeHtml(proxyImportMsg)}</div>` : ""}
+    </section>
+    <section class="md-proxy-card">
+      <h3>Assign per account</h3>
+      ${museAccounts.length === 0 ? `<p class="md-proxy-hint">Belum ada akun Muse.</p>` : museAccounts.map((acc) => {
+        const cur = acc.proxyPoolId ? `${acc.proxyPoolId}|${acc.proxyPoolNodeId ?? ""}` : "";
+        return `<div class="md-proxy-assign">
+          <span class="md-proxy-acc">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+          <select class="modal-input modal-select" data-md-proxy-assign="${escapeHtml(acc.uuid)}">
+            <option value="" ${!cur ? "selected" : ""}>Direct (tanpa proxy)${acc.proxyUrl ? " · dedicated tersimpan" : ""}</option>
+            ${nodeOptions.map((o) => `<option value="${escapeHtml(o.value)}" ${cur === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}
+          </select></div>`;
+      }).join("")}
+      ${nodeOptions.length === 0 ? `<p class="md-proxy-hint">Belum ada node. Import .txt di atas dulu.</p>` : ""}
+    </section>
+    <section class="md-proxy-card">
+      <h3>Pools (${pools.length})</h3>
+      ${pools.map((pl) => `<div class="md-proxy-pool"><span>${escapeHtml(pl.name)}</span><span>${(pl.subscriptionNodes ?? []).filter((n) => n.enabled).length + pl.proxies.length} node</span></div>`).join("") || `<p class="md-proxy-hint">Kosong.</p>`}
+      <button id="proxy-pool-btn" class="md-proxy-secondary" type="button">Manage pools / Test exit IP</button>
+      <p class="md-proxy-hint">Catatan: rute ini berlaku untuk sesi akun di MultiDeck. Routing traffic di dalam room Muse resmi menyusul fase TUN.</p>
+    </section>
+  </div>`;
 }
 
 function renderMobileContactsTab(state: ManagerSnapshot): string {
@@ -16483,7 +16526,9 @@ function render(): void {
       const mobileBodyHtml =
         mobileTab === "messages"
           ? renderMobileMessagesTab(snapshot)
-          : mobileTab === "me"
+          : mobileTab === "proxy"
+            ? renderMobileProxyTab(snapshot)
+            : mobileTab === "me"
             ? renderMobileMeTab(snapshot)
             : renderMobileContactsTab(snapshot);
       root.innerHTML = `
@@ -16497,7 +16542,11 @@ function render(): void {
           <nav class="mobile-bottom-nav" data-lg-lens-axis="x" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
-              <span class="mobile-nav-label">${tHtml("消息")}</span>
+              <span class="mobile-nav-label">Accounts</span>
+            </button>
+            <button class="mobile-nav-item ${mobileTab === "proxy" ? "active" : ""}" data-mobile-tab="proxy" type="button">
+              <span class="mobile-nav-icon">${ICON_PROXY_STATUS}</span>
+              <span class="mobile-nav-label">Proxy</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
@@ -18724,7 +18773,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLElement>("[data-select-group-id]").forEach((row) => {
     row.addEventListener("click", async (ev) => {
       if (
-        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id], [data-cloneroom-uuid], [data-open-browser-uuid]") ||
+        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id], [data-cloneroom-uuid]") ||
         Date.now() < suppressMobileRowClickUntilMs
       ) {
         return;
@@ -21897,6 +21946,60 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#settings-open-proxy-pool-btn")?.addEventListener("click", () => {
     void openProxyPoolModal();
   });
+  const doProxyImport = async (raw: string) => {
+    if (proxyImportBusy) return;
+    const lines = raw.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith("#"));
+    if (!lines.length) { proxyImportMsg = "File/paste kosong, tidak ada link."; render(); return; }
+    const nodeLinks = lines.filter((x) => /^(vless|vmess|ss|trojan|hysteria2|hy2|tuic|anytls|ssh):\/\//i.test(x));
+    const manual = lines.filter((x) => !nodeLinks.includes(x));
+    proxyImportBusy = true; proxyImportMsg = ""; render();
+    try {
+      let nodes: SubscriptionNode[] = [];
+      if (nodeLinks.length) {
+        nodes = (await invoke<SubscriptionNode[]>("fetch_subscription_nodes", { source: nodeLinks.join("\n") }))
+          .map((n) => ({ ...n, enabled: true }));
+      }
+      const name = proxyImportName.trim() || "Imported nodes";
+      const ok = await callCommand("save_proxy_pool", {
+        id: `import-${Date.now()}`, name, rawProxies: manual, timezone: null,
+        accountKeys: [], subscriptionUrl: null, nodeFilter: null,
+        subscriptionNodes: nodes.length ? nodes : null,
+        bypassTun: true, dynamicRotating: false, enableIpv6: false,
+      });
+      proxyImportMsg = ok
+        ? `✅ Imported ${nodes.length} node + ${manual.length} proxy/Webshare ke pool "${name}". Tetapkan per akun di bawah.`
+        : "Import gagal disimpan, cek link-nya.";
+      if (ok) proxyImportText = "";
+    } catch (err) { proxyImportMsg = `Import gagal: ${String(err)}`; }
+    finally { proxyImportBusy = false; render(); }
+  };
+  document.querySelector<HTMLInputElement>("#md-proxy-pool-name")?.addEventListener("input", (ev) => {
+    proxyImportName = (ev.currentTarget as HTMLInputElement).value;
+  });
+  document.querySelector<HTMLTextAreaElement>("#md-proxy-import-text")?.addEventListener("input", (ev) => {
+    proxyImportText = (ev.currentTarget as HTMLTextAreaElement).value;
+  });
+  document.querySelector<HTMLInputElement>("#md-proxy-file")?.addEventListener("change", async (ev) => {
+    const f = (ev.currentTarget as HTMLInputElement).files?.[0];
+    if (!f) return;
+    proxyImportName = f.name.replace(/\.txt$/i, "") || proxyImportName;
+    await doProxyImport(await f.text());
+  });
+  document.querySelector("#md-proxy-import-btn")?.addEventListener("click", () => void doProxyImport(proxyImportText));
+  document.querySelectorAll<HTMLSelectElement>("[data-md-proxy-assign]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const uuid = sel.dataset.mdProxyAssign; if (!uuid) return;
+      const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid); if (!acc) return;
+      const [poolId, nodeId] = sel.value ? sel.value.split("|") : ["", ""];
+      const ok = await callCommand("rename_account", {
+        providerId: "muse", uuid, alias: acc.alias,
+        proxyUrl: poolId ? "" : (acc.proxyUrl ?? ""), timezone: acc.timezone ?? "",
+        proxyPoolId: poolId, proxyPoolNodeId: nodeId ?? "",
+      });
+      proxyImportMsg = ok ? `✅ ${acc.alias} → ${poolId ? sel.selectedOptions[0]?.textContent : "Direct"}` : "Assign gagal.";
+      render();
+    });
+  });
 
   if (modal.kind === "proxy-pool") {
     document.querySelector<HTMLInputElement>("#relay-enabled-checkbox")?.addEventListener("change", (ev) => {
@@ -23571,14 +23674,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (uuid) startInlineRename(resolveElementProviderId(row, provider.id), uuid);
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-open-browser-uuid]").forEach((btn) => {
-    btn.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      const uuid = btn.dataset.openBrowserUuid;
-      if (!uuid) return;
-      await openAccountSession(resolveElementProviderId(btn, provider.id), uuid);
-    });
-  });
   document.querySelectorAll<HTMLElement>("[data-cloneroom-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -23844,6 +23939,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const uuid = row.dataset.switchUuid;
       if (!uuid) return;
       const targetPid = resolveElementProviderId(row, provider.id);
+      if (state.platform === "android" && targetPid === "muse") {
+        const acc = state.accounts.find((a) => a.providerId === targetPid && a.uuid === uuid);
+        try { await invoke("open_clone_room", { uuid, label: acc?.alias || uuid, action: "open" }); }
+        catch (err) { if (snapshot) { snapshot = { ...snapshot, notice: String(err) }; render(); } }
+        return;
+      }
       await openAccountSession(targetPid, uuid);
     });
   });
