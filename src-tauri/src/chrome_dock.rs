@@ -42,6 +42,10 @@ pub struct ChromeDockState {
   pub usage_tokens: HashMap<String, String>,
   /// 24/7 watchdog relaunch bookkeeping per account.
   pub watchdog: HashMap<String, WatchdogEntry>,
+  /// Failed dock launches retry with cooldown instead of permanently
+  /// requiring the placeholder button (startup race after PC restart).
+  pub launch_failures: HashMap<String, u32>,
+  pub launch_retry_after_ms: HashMap<String, u64>,
   /// Decrypted backup awaiting import confirmation.
   pub pending_backup: Option<crate::account_backup::BackupPayload>,
 }
@@ -118,6 +122,14 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
   // window follows the app automatically. Only modal / group /
   // non-Muse selection (desired=false above) and account switches
   // hide it.
+  // Launch even if another app/Start has foreground or app minimized
+  // (autostart after PC restart): owned window follows app z-order.
+  if !input.window_exists {
+    if input.user_closed || input.launching {
+      return DockAction::Wait;
+    }
+    return DockAction::Launch;
+  }
   if !input.main_visible
     || matches!(
       input.foreground,
@@ -125,12 +137,6 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
     )
   {
     return DockAction::Wait;
-  }
-  if !input.window_exists {
-    if input.user_closed || input.launching {
-      return DockAction::Wait;
-    }
-    return DockAction::Launch;
   }
   if input.window_visible && input.rect_matches && input.foreground != DockForeground::App {
     return DockAction::Wait;
@@ -268,6 +274,18 @@ mod tests {
       ..base()
     };
     assert_eq!(dock_tick_action(crashed_hidden), DockAction::Launch);
+  }
+
+  #[test]
+  fn startup_launches_even_when_not_foreground() {
+    let autostart = DockTickInput {
+      main_visible: false,
+      foreground: DockForeground::Other,
+      window_exists: false,
+      window_visible: false,
+      ..base()
+    };
+    assert_eq!(dock_tick_action(autostart), DockAction::Launch);
   }
 
   #[test]

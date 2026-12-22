@@ -902,8 +902,16 @@ impl SessionManager {
         continue;
       }
       if let Some((account, proxy)) = accounts.iter().find(|(a, _)| &a.uuid == uuid) {
+        let is_active = active_uuid.as_deref() == Some(uuid.as_str());
         let _ = self
-          .ensure_docked_chrome(app, account, proxy.as_ref(), false, false, None)
+          .ensure_docked_chrome(
+            app,
+            account,
+            proxy.as_ref(),
+            false,
+            is_active,
+            if is_active { Some(true) } else { None },
+          )
           .await;
         // Usage appears in the left pane without selecting the
         // account: its companion extension reports from the
@@ -1442,7 +1450,11 @@ impl SessionManager {
             visible,
             matches,
             state.closed_uuid.as_deref() == Some(uuid.as_str()),
-            state.launching_uuid.is_some(),
+            state.launching_uuid.is_some()
+              || state
+                .launch_retry_after_ms
+                .get(&uuid)
+                .is_some_and(|until| *until > now_ms()),
           )
         }
         Err(_) => return,
@@ -1474,12 +1486,34 @@ impl SessionManager {
         }
       }
       crate::chrome_dock::DockAction::Launch => {
-        if let Err(err) = self
-          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, false, None)
+        match self
+          .ensure_docked_chrome(app, &account, proxy.as_ref(), false, true, Some(true))
           .await
         {
-          if let Ok(mut state) = self.chrome_dock.lock() {
-            state.closed_uuid = Some(uuid.clone());
+          Ok(_) => {
+            if let Ok(mut state) = self.chrome_dock.lock() {
+              state.launch_failures.remove(&uuid);
+              state.launch_retry_after_ms.remove(&uuid);
+            }
+          }
+          Err(err) => {
+          let failures = if let Ok(mut state) = self.chrome_dock.lock() {
+            let failures = state.launch_failures.entry(uuid.clone()).or_default();
+            *failures += 1;
+            let count = *failures;
+            if count >= 8 {
+              state.closed_uuid = Some(uuid.clone());
+            } else {
+              state
+                .launch_retry_after_ms
+                .insert(uuid.clone(), now_ms() + 5_000);
+            }
+            count
+          } else {
+            8
+          };
+          if failures < 8 {
+            return;
           }
           let snap = {
             let mut locked = self.inner.lock().await;
@@ -1489,6 +1523,7 @@ impl SessionManager {
             Self::snapshot_from_locked(&locked)
           };
           self.emit_snapshot(app, &snap);
+          }
         }
       }
       crate::chrome_dock::DockAction::Show { raise } => {

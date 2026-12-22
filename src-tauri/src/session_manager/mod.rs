@@ -3201,7 +3201,7 @@ impl SessionManager {
 
     let candidate = {
       let mut locked = self.inner.lock().await;
-      if !locked.conflicts.is_empty() || locked.notice.is_some() {
+      if !locked.conflicts.is_empty() {
         None
       } else if let Some(key) = locked.store.last_committed.clone() {
         let in_cleanup = locked.store.pending_cleanup.contains(&key);
@@ -3236,7 +3236,9 @@ impl SessionManager {
 
     let had_startup_candidate = candidate.is_some();
     if let Some(key) = candidate {
-      let _ = self.switch_account_internal(app, key, true).await;
+      let _ = self.switch_account_internal(app, key.clone(), true).await;
+      #[cfg(windows)]
+      self.instant_dock_on_switch(app, &key).await;
     } else {
       let snap = self.get_snapshot().await;
       self.emit_snapshot(app, &snap);
