@@ -14590,8 +14590,8 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     html: string;
   };
   const entries: ImEntry[] = [];
-  const canDragMobChatRow = (isPinned: boolean) =>
-    !q && state.conflicts.length === 0 && (isPinned || desktopChatSortMode === "manual");
+  const canDragMobChatRow = (_isPinned: boolean) =>
+    !q && state.conflicts.length === 0;
 
   if (effectiveFilter === "all" || effectiveFilter === "group") {
     for (const g of state.groupChats) {
@@ -26683,6 +26683,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         wrap.innerHTML = `<div class="md-lp-sheet"><div class="md-lp-title"></div>
           <button data-lp="rename" type="button">✏️ Set email / rename / settings</button>
           <button data-lp="used" type="button">📊 Set Used % token (manual)</button>
+          <button data-lp="move-up" type="button">⬆️ Move up</button>
+          <button data-lp="move-down" type="button">⬇️ Move down</button>
           <button data-lp="proxy" type="button">🌐 Proxy for this account</button>
           <button data-lp="delete" class="danger" type="button">🗑️ Delete account</button>
           <button data-lp="cancel" type="button">Cancel</button></div>`;
@@ -26699,6 +26701,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               const n = Number(v.trim());
               if (v.trim() === "") { localStorage.removeItem(`multideck_manual_used_${acc.uuid}`); localStorage.removeItem(`multideck_manual_used_at_${acc.uuid}`); }
               else if (Number.isFinite(n) && n >= 0 && n <= 100) { localStorage.setItem(`multideck_manual_used_${acc.uuid}`, String(Math.round(n))); localStorage.setItem(`multideck_manual_used_at_${acc.uuid}`, String(Date.now())); }
+              render();
+            }
+          }
+          else if (act === "move-up" || act === "move-down") {
+            const cards = Array.from(document.querySelectorAll<HTMLElement>(".md-account-card[data-switch-uuid]"))
+              .filter((c) => resolveElementProviderId(c, provider.id) === pid);
+            const visibleUuids = cards.map((c) => c.dataset.switchUuid || "").filter(Boolean);
+            const idx = visibleUuids.indexOf(uuid);
+            const target = act === "move-up" ? idx - 1 : idx + 1;
+            if (idx >= 0 && target >= 0 && target < visibleUuids.length) {
+              const swapped = [...visibleUuids];
+              [swapped[idx], swapped[target]] = [swapped[target], swapped[idx]];
+              const visibleIds = visibleUuids.map((u) => `acc:${pid}:${u}`);
+              applyChatOrderReorder(visibleIds, swapped.map((u) => `acc:${pid}:${u}`));
+              desktopChatSortMode = "manual";
+              saveDesktopChatSortMode("manual");
+              const rest = state.accounts.filter((a) => a.providerId === pid && !swapped.includes(a.uuid)).map((a) => a.uuid);
+              await callCommand("reorder_accounts", { providerId: pid, orderedUuids: [...swapped, ...rest] });
               render();
             }
           }
@@ -27005,6 +27025,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             allVisible.some((id, i) => id !== origVisible[i])
           ) {
             applyChatOrderReorder(origVisible, allVisible);
+            desktopChatSortMode = "manual";
+            saveDesktopChatSortMode("manual");
+            const museUuids = allVisible.filter((id) => id.startsWith("acc:muse:")).map((id) => id.slice(9));
+            const museTotal = state.accounts.filter((a) => a.providerId === "muse").length;
+            if (museUuids.length === museTotal && museTotal > 1) {
+              await callCommand("reorder_accounts", { providerId: "muse", orderedUuids: museUuids }).catch(() => {});
+            }
             rerenderPreservingScroll();
           } else {
             rerenderPreservingScroll();
