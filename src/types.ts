@@ -320,6 +320,7 @@ export interface AppSettings {
   alwaysOnEnabled?: boolean;
   alwaysOnQuietStart?: string;
   alwaysOnQuietEnd?: string;
+  lowRamMode?: boolean;
   preventSleep?: boolean;
   telemetryEnabled?: boolean;
   globalShortcut: string;

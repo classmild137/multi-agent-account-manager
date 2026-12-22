@@ -597,6 +597,7 @@ type ModalMode =
       alwaysOnEnabled: boolean;
       alwaysOnQuietStart: string;
       alwaysOnQuietEnd: string;
+      lowRamMode: boolean;
       backupPassword: string;
       backupBusy?: boolean;
       backupMessage?: string | null;
@@ -10989,6 +10990,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <input id="modal-tray-checkbox" class="setting-checkbox" type="checkbox" ${modal.minimizeToTray ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
       ${state.platform === "windows" ? `
+      <label class="setting-row" for="modal-low-ram-checkbox">
+        <span class="setting-label">Low RAM mode (recommended): only the active account + 1 stay warm; other accounts launch on first click</span>
+        <input id="modal-low-ram-checkbox" class="setting-checkbox" type="checkbox" ${modal.lowRamMode ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>
+      <div class="modal-hint">Each warm account is a full Chrome process tree (~0.5-0.8 GB RAM). Low RAM mode caps warm Chrome profiles at 2, lets hidden profiles throttle/discard tabs, and the 24/7 watchdog only guards warm accounts. Switching to a cold account takes a few seconds to launch; login and tabs are preserved. Turn it off only on a PC with plenty of RAM for instant switching to every account.</div>
       <label class="setting-row" for="modal-always-on-checkbox">
         <span class="setting-label">${tHtml("24/7 模式（防睡眠 + 开机自启 + 守护 Chrome）")}</span>
         <input id="modal-always-on-checkbox" class="setting-checkbox" type="checkbox" ${modal.alwaysOnEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
@@ -23131,6 +23137,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       alwaysOnEnabled: state.settings.alwaysOnEnabled ?? true,
       alwaysOnQuietStart: state.settings.alwaysOnQuietStart ?? "23:00",
       alwaysOnQuietEnd: state.settings.alwaysOnQuietEnd ?? "08:00",
+      lowRamMode: state.settings.lowRamMode ?? true,
       backupPassword: "",
       backupBusy: false,
       backupMessage: null,
@@ -27386,6 +27393,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector<HTMLInputElement>("#modal-low-ram-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.lowRamMode = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
   document.querySelector<HTMLInputElement>("#modal-always-on-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.alwaysOnEnabled = (ev.currentTarget as HTMLInputElement).checked;
@@ -29996,6 +30008,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           globalShortcut: currentModal.globalShortcut.trim(),
           autoApprove: currentModal.autoApprove,
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
+          lowRamMode: currentModal.lowRamMode,
           maxWarmDesktopViews: currentModal.maxWarmDesktopViews,
           idleReclaimMins: currentModal.idleReclaimMins,
           silentSyncIntervalMins: currentModal.silentSyncIntervalMins,

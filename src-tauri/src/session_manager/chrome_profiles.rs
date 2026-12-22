@@ -48,6 +48,10 @@ impl SessionManager {
   /// separate-window accounts get a normal Chrome window. The first open
   /// (or an explicit setup request) lands on the official Muse from Meta
   /// extension page inside that profile.
+  async fn low_ram_mode(&self) -> bool {
+    self.inner.lock().await.store.settings.low_ram_mode
+  }
+
   pub async fn open_account_chrome_profile(
     &self,
     app: &AppHandle,
@@ -90,6 +94,7 @@ impl SessionManager {
       proxy.as_ref(),
       setup_extension,
       false,
+      self.low_ram_mode().await,
       None,
       usage_ext_dir.as_deref(),
     )?;
@@ -722,6 +727,7 @@ impl SessionManager {
       proxy,
       setup_extension,
       true,
+      self.low_ram_mode().await,
       Some(geometry),
       usage_ext_dir.as_deref(),
     )?;
@@ -837,8 +843,9 @@ impl SessionManager {
   /// separate-window mode and windows the user closed this session.
   #[cfg(windows)]
   async fn prewarm_docked_accounts(self: &Arc<Self>, app: &AppHandle) {
-    let (accounts, active_uuid) = {
+    let (accounts, active_uuid, low_ram) = {
       let locked = self.inner.lock().await;
+      let low_ram = locked.store.settings.low_ram_mode;
       let accounts: Vec<(AccountRecord, Option<Url>)> = locked
         .store
         .accounts
@@ -854,7 +861,7 @@ impl SessionManager {
         .active_slot
         .as_ref()
         .map(|slot| slot.account_key.uuid.clone());
-      (accounts, active_uuid)
+      (accounts, active_uuid, low_ram)
     };
     let summary: Vec<(String, bool, bool)> = accounts
       .iter()
@@ -877,7 +884,7 @@ impl SessionManager {
       active_uuid.as_deref(),
       &running,
       user_closed.as_deref(),
-      crate::chrome_dock::PREWARM_CAP,
+      crate::chrome_dock::prewarm_cap(low_ram, crate::chrome_dock::total_ram_gb()),
     );
     for (index, uuid) in candidates.iter().enumerate() {
       if index > 0 {
@@ -1231,6 +1238,9 @@ impl SessionManager {
     // Desired docked account from app state.
     let (active_uuid, desired, always_on, docked_accounts) = {
       let locked = self.inner.lock().await;
+      let low_ram = locked.store.settings.low_ram_mode;
+      let warm_cap =
+        crate::chrome_dock::prewarm_cap(low_ram, crate::chrome_dock::total_ram_gb());
       let always_on = (
         locked.store.settings.always_on_enabled,
         crate::always_on::parse_hhmm(&locked.store.settings.always_on_quiet_start)
@@ -1238,12 +1248,28 @@ impl SessionManager {
         crate::always_on::parse_hhmm(&locked.store.settings.always_on_quiet_end)
           .unwrap_or(8 * 60),
       );
-      let docked_accounts: Vec<(AccountRecord, Option<Url>)> = locked
+      // Watchdog scope follows the warm cap (active account first):
+      // Low RAM mode must not relaunch every account's Chrome tree.
+      let mut docked_sorted: Vec<&AccountRecord> = locked
         .store
         .accounts
         .iter()
         .filter(|a| a.provider_id.is_muse() && a.chrome_docked)
-        .take(crate::chrome_dock::PREWARM_CAP)
+        .collect();
+      let active_for_sort = locked
+        .active_slot
+        .as_ref()
+        .map(|slot| slot.account_key.uuid.clone());
+      docked_sorted.sort_by_key(|a| {
+        if Some(&a.uuid) == active_for_sort.as_ref() {
+          0
+        } else {
+          1
+        }
+      });
+      let docked_accounts: Vec<(AccountRecord, Option<Url>)> = docked_sorted
+        .into_iter()
+        .take(warm_cap)
         .map(|account| {
           let proxy = Self::resolve_account_effective_proxy(&locked.store, account)
             .ok()

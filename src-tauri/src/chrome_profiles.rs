@@ -631,11 +631,22 @@ pub fn sanitize_usage_report(
   ))
 }
 
+/// Memory-saver flags for Low RAM mode: one renderer process budget,
+/// no GPU process pile-up per profile, background tabs may discard.
+/// Valid in Chrome and Edge; none marks the browser as automated.
+pub const LOW_RAM_ARGS: [&str; 4] = [
+  "--renderer-process-limit=2",
+  "--process-per-site",
+  "--disable-gpu-process-crash-limit",
+  "--enable-features=TabDiscarding,MemorySaverMode",
+];
+
 pub fn chrome_args(
   profile_dir: &Path,
   proxy_arg: Option<&str>,
   urls: &[&str],
   keep_alive: bool,
+  low_ram: bool,
   geometry: Option<DockRect>,
   usage_extension_dir: Option<&Path>,
 ) -> Vec<String> {
@@ -650,8 +661,15 @@ pub fn chrome_args(
     "--restore-last-session".to_string(),
     "--hide-crash-restore-bubble".to_string(),
   ];
-  if keep_alive {
+  if keep_alive && !low_ram {
     for flag in KEEP_ALIVE_ARGS.iter() {
+      args.push(flag.to_string());
+    }
+  }
+  if low_ram {
+    // Hidden profiles throttle/discards like a normal Chrome instead
+    // of every warm account burning CPU with anti-throttling flags.
+    for flag in LOW_RAM_ARGS.iter() {
       args.push(flag.to_string());
     }
   }
@@ -800,6 +818,7 @@ pub fn launch(
   proxy: Option<&url::Url>,
   setup_extension: bool,
   docked: bool,
+  low_ram: bool,
   geometry: Option<DockRect>,
   usage_extension_dir: Option<&Path>,
 ) -> Result<ChromeProfileStatus, String> {
@@ -824,6 +843,7 @@ pub fn launch(
     proxy_arg.as_deref(),
     &urls,
     docked,
+    low_ram,
     geometry,
     usage_extension_dir,
   );
@@ -878,6 +898,7 @@ mod tests {
       None,
       &[MUSE_EXTENSION_URL, MUSE_HOME_URL],
       true,
+      false,
       None,
       Some(ext),
     );
@@ -897,7 +918,7 @@ mod tests {
     assert_eq!(args[args.len() - 2], MUSE_EXTENSION_URL);
     assert_eq!(args[args.len() - 1], MUSE_HOME_URL);
     // Separate-window launches stay a normal browser window.
-    let plain = chrome_args(dir, None, &[MUSE_HOME_URL], false, None, None);
+    let plain = chrome_args(dir, None, &[MUSE_HOME_URL], false, false, None, None);
     assert!(!has_automation_flag(&plain));
     assert!(!plain.iter().any(|a| a.starts_with("--load-extension")));
     assert!(!plain.iter().any(|a| a.starts_with("--disable-background")));
@@ -907,6 +928,7 @@ mod tests {
       None,
       &[MUSE_HOME_URL],
       true,
+      false,
       Some(DockRect {
         x: -1400,
         y: 80,
@@ -917,6 +939,13 @@ mod tests {
     );
     assert!(geo.contains(&"--window-position=-1400,80".to_string()));
     assert!(geo.contains(&"--window-size=900,748".to_string()));
+    // Low RAM: memory-saver flags, no anti-throttling keep-alive.
+    let low = chrome_args(dir, None, &[MUSE_HOME_URL], true, true, None, None);
+    for flag in LOW_RAM_ARGS.iter() {
+      assert!(low.contains(&flag.to_string()), "missing {flag}");
+    }
+    assert!(!low.iter().any(|a| a.starts_with("--disable-background")));
+    assert!(!has_automation_flag(&low));
   }
 
   #[test]

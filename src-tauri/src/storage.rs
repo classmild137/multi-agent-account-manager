@@ -759,6 +759,12 @@ pub struct AppSettings {
   pub always_on_quiet_start: String,
   #[serde(default = "default_quiet_end")]
   pub always_on_quiet_end: String,
+  /// Low RAM mode (Windows, default on): cap pre-warmed docked Chrome
+  /// profiles at 2, watchdog only the active account, let hidden
+  /// profiles throttle. Every warm account is a full Chrome process
+  /// tree (~0.5-0.8 GB), so pre-warming all accounts costs gigabytes.
+  #[serde(default = "default_true")]
+  pub low_ram_mode: bool,
   #[serde(default)]
   pub prevent_sleep: bool,
   #[serde(default = "default_true")]
@@ -832,6 +838,7 @@ impl Default for AppSettings {
       always_on_enabled: true,
       always_on_quiet_start: default_quiet_start(),
       always_on_quiet_end: default_quiet_end(),
+      low_ram_mode: true,
       prevent_sleep: false,
       telemetry_enabled: true,
       global_shortcut: default_global_shortcut(),

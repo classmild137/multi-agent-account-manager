@@ -151,6 +151,61 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
 /// the instant-switch benefit; the rest launch on first selection.
 pub const PREWARM_CAP: usize = 8;
 
+/// Effective pre-warm cap. Low RAM mode keeps only the active account
+/// plus one warm neighbour (instant switch for the common back-and-
+/// forth, lazy cold launch for the rest). With it off, scale by
+/// installed RAM: each warm profile is a full Chrome tree.
+pub fn prewarm_cap(low_ram_mode: bool, total_ram_gb: Option<u64>) -> usize {
+  if low_ram_mode {
+    return 2;
+  }
+  match total_ram_gb {
+    Some(gb) if gb >= 32 => PREWARM_CAP,
+    Some(gb) if gb >= 16 => 4,
+    _ => 2,
+  }
+}
+
+/// Installed physical RAM in GiB (Windows), for the adaptive cap.
+#[cfg(windows)]
+pub fn total_ram_gb() -> Option<u64> {
+  #[repr(C)]
+  struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+  }
+  extern "system" {
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+  }
+  let mut status = MemoryStatusEx {
+    dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+    dw_memory_load: 0,
+    ull_total_phys: 0,
+    ull_avail_phys: 0,
+    ull_total_page_file: 0,
+    ull_avail_page_file: 0,
+    ull_total_virtual: 0,
+    ull_avail_virtual: 0,
+    ull_avail_extended_virtual: 0,
+  };
+  if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 || status.ull_total_phys == 0 {
+    return None;
+  }
+  Some(status.ull_total_phys / (1024 * 1024 * 1024))
+}
+
+#[cfg(not(windows))]
+pub fn total_ram_gb() -> Option<u64> {
+  None
+}
+
 /// Which docked Muse accounts to launch hidden at startup so switching
 /// to them is instant. Active account first, then store order; skips
 /// non-Muse, separate-window, already-running, and user-closed (this
@@ -330,6 +385,16 @@ mod tests {
     assert!(!usage_refresh_due(Some(1_000), 1_000 + 29_999));
     assert!(usage_refresh_due(Some(1_000), 1_000 + 30_000));
     assert!(!usage_refresh_due(Some(5_000), 4_000)); // clock skew
+  }
+
+  #[test]
+  fn prewarm_cap_low_ram_and_adaptive() {
+    assert_eq!(prewarm_cap(true, Some(64)), 2);
+    assert_eq!(prewarm_cap(true, None), 2);
+    assert_eq!(prewarm_cap(false, Some(32)), PREWARM_CAP);
+    assert_eq!(prewarm_cap(false, Some(16)), 4);
+    assert_eq!(prewarm_cap(false, Some(8)), 2);
+    assert_eq!(prewarm_cap(false, None), 2);
   }
 
   #[test]
