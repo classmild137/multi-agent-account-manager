@@ -10991,10 +10991,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </label>
       ${state.platform === "windows" ? `
       <label class="setting-row" for="modal-low-ram-checkbox">
-        <span class="setting-label">Low RAM mode (recommended): only the active account + 1 stay warm; other accounts launch on first click</span>
+        <span class="setting-label">Low RAM mode (recommended): all accounts stay warm, each Chrome profile runs slim</span>
         <input id="modal-low-ram-checkbox" class="setting-checkbox" type="checkbox" ${modal.lowRamMode ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
-      <div class="modal-hint">Each warm account is a full Chrome process tree (~0.5-0.8 GB RAM). Low RAM mode caps warm Chrome profiles at 2, lets hidden profiles throttle/discard tabs, and the 24/7 watchdog only guards warm accounts. Switching to a cold account takes a few seconds to launch; login and tabs are preserved. Turn it off only on a PC with plenty of RAM for instant switching to every account.</div>
+      <div class="modal-hint">Every account stays warm and switching stays instant. Low RAM mode instead slims each profile: Chrome Memory Saver discards inactive tabs after 10 minutes (they reload when you switch back), renderer processes and caches are capped, hidden profiles throttle like normal Chrome, and unused built-in features are off. Login, extensions and tabs are preserved. Applies on next profile launch; restart MultiDeck after toggling.</div>
       <label class="setting-row" for="modal-always-on-checkbox">
         <span class="setting-label">${tHtml("24/7 模式（防睡眠 + 开机自启 + 守护 Chrome）")}</span>
         <input id="modal-always-on-checkbox" class="setting-checkbox" type="checkbox" ${modal.alwaysOnEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />

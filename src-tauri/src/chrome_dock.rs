@@ -151,19 +151,12 @@ pub fn dock_tick_action(input: DockTickInput) -> DockAction {
 /// the instant-switch benefit; the rest launch on first selection.
 pub const PREWARM_CAP: usize = 8;
 
-/// Effective pre-warm cap. Low RAM mode keeps only the active account
-/// plus one warm neighbour (instant switch for the common back-and-
-/// forth, lazy cold launch for the rest). With it off, scale by
-/// installed RAM: each warm profile is a full Chrome tree.
-pub fn prewarm_cap(low_ram_mode: bool, total_ram_gb: Option<u64>) -> usize {
-  if low_ram_mode {
-    return 2;
-  }
-  match total_ram_gb {
-    Some(gb) if gb >= 32 => PREWARM_CAP,
-    Some(gb) if gb >= 16 => 4,
-    _ => 2,
-  }
+/// Effective pre-warm cap. Every account is used often, so Low RAM
+/// mode does NOT reduce warm accounts: all stay warm/instant and the
+/// saving comes from slimming each profile (memory-saver prefs,
+/// renderer/process limits, cache caps, unused features off).
+pub fn prewarm_cap(_low_ram_mode: bool, _total_ram_gb: Option<u64>) -> usize {
+  PREWARM_CAP
 }
 
 /// Installed physical RAM in GiB (Windows), for the adaptive cap.
@@ -389,12 +382,10 @@ mod tests {
 
   #[test]
   fn prewarm_cap_low_ram_and_adaptive() {
-    assert_eq!(prewarm_cap(true, Some(64)), 2);
-    assert_eq!(prewarm_cap(true, None), 2);
+    // All accounts stay warm in both modes; Low RAM slims profiles.
+    assert_eq!(prewarm_cap(true, Some(8)), PREWARM_CAP);
+    assert_eq!(prewarm_cap(true, None), PREWARM_CAP);
     assert_eq!(prewarm_cap(false, Some(32)), PREWARM_CAP);
-    assert_eq!(prewarm_cap(false, Some(16)), 4);
-    assert_eq!(prewarm_cap(false, Some(8)), 2);
-    assert_eq!(prewarm_cap(false, None), 2);
   }
 
   #[test]

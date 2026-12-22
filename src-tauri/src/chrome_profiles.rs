@@ -634,11 +634,20 @@ pub fn sanitize_usage_report(
 /// Memory-saver flags for Low RAM mode: one renderer process budget,
 /// no GPU process pile-up per profile, background tabs may discard.
 /// Valid in Chrome and Edge; none marks the browser as automated.
-pub const LOW_RAM_ARGS: [&str; 4] = [
+pub const LOW_RAM_ARGS: [&str; 11] = [
   "--renderer-process-limit=2",
   "--process-per-site",
-  "--disable-gpu-process-crash-limit",
+  "--in-process-gpu",
+  "--num-raster-threads=2",
+  "--disk-cache-size=67108864",
+  "--media-cache-size=16777216",
+  "--js-flags=--max-old-space-size=512",
+  "--aggressive-cache-discard",
+  "--no-pings",
   "--enable-features=TabDiscarding,MemorySaverMode",
+  // Unused built-in features off (user extensions, incl. Muse from
+  // Meta, are untouched; no automation flags, Google sign-in safe).
+  "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,InterestFeedContentSuggestions,ChromeWhatsNewUI,SideSearch,ShoppingList,PriceTracking,ReadAnything,DomainReliability",
 ];
 
 pub fn chrome_args(
@@ -806,6 +815,53 @@ pub fn dock_rect(main_inner_x: i32, main_inner_y: i32, pane: &PaneLayout) -> Doc
   }
 }
 
+/// Seed Memory Saver + quiet background prefs into the profile's
+/// Preferences (merged, other prefs untouched). Memory Saver state 2
+/// = enabled, aggressiveness 2 = maximum, discard inactive tabs
+/// after 10 minutes; switching back reloads the discarded tab from
+/// the server while the warm window itself stays instant. Written
+/// before launch; if Chrome is already running it may overwrite on
+/// exit, which is harmless (re-seeded next cold launch).
+pub fn apply_memory_saver_prefs(profile_dir: &Path) {
+  let default_dir = profile_dir.join("Default");
+  let _ = std::fs::create_dir_all(&default_dir);
+  let path = default_dir.join("Preferences");
+  let mut prefs: serde_json::Value = std::fs::read_to_string(&path)
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_else(|| serde_json::json!({}));
+  let Some(root) = prefs.as_object_mut() else {
+    return;
+  };
+  let tuning = root
+    .entry("performance_tuning".to_string())
+    .or_insert_with(|| serde_json::json!({}));
+  if let Some(tuning) = tuning.as_object_mut() {
+    tuning.insert(
+      "high_efficiency_mode".to_string(),
+      serde_json::json!({
+        "state": 2,
+        "enabled": true,
+        "aggressiveness": 2,
+        "time_before_discard_in_minutes": 10
+      }),
+    );
+  }
+  root.insert(
+    "background_mode".to_string(),
+    serde_json::json!({ "enabled": false }),
+  );
+  let translate = root
+    .entry("translate".to_string())
+    .or_insert_with(|| serde_json::json!({}));
+  if let Some(translate) = translate.as_object_mut() {
+    translate.insert("enabled".to_string(), serde_json::Value::Bool(false));
+  }
+  if let Ok(body) = serde_json::to_string(&prefs) {
+    let _ = std::fs::write(&path, body);
+  }
+}
+
 /// Ensure the account profile exists and open real Chrome with it.
 /// `setup_extension` forces the extension install page; otherwise the
 /// setup page is opened automatically only the first time, and later
@@ -837,6 +893,9 @@ pub fn launch(
   } else {
     vec![MUSE_HOME_URL]
   };
+  if low_ram {
+    apply_memory_saver_prefs(&dir);
+  }
   let (proxy_arg, warning) = chrome_proxy_arg(proxy);
   let args = chrome_args(
     &dir,

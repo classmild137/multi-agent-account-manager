@@ -3470,13 +3470,8 @@ impl SessionManager {
 
   #[cfg_attr(not(desktop), allow(dead_code))]
   fn effective_max_warm_views(settings: &AppSettings) -> usize {
-    let configured = normalize_max_warm_desktop_views(settings.max_warm_desktop_views) as usize;
-    // Low RAM mode: at most 2 warm WebViews (active + previous).
-    if settings.low_ram_mode {
-      configured.min(2)
-    } else {
-      configured
-    }
+    // All accounts stay warm; Low RAM slims each profile instead.
+    normalize_max_warm_desktop_views(settings.max_warm_desktop_views) as usize
   }
 
   #[cfg(desktop)]
