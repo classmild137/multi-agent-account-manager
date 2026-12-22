@@ -26727,8 +26727,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         });
         document.body.appendChild(wrap);
       };
-      card.addEventListener("touchstart", () => { timer = window.setTimeout(openMenu, 550); }, { passive: true });
-      ["touchend","touchmove","touchcancel"].forEach((e) => card.addEventListener(e, () => window.clearTimeout(timer), { passive: true }));
+      let lpX = 0; let lpY = 0;
+      card.addEventListener("touchstart", (ev) => { lpX = ev.touches[0]?.clientX ?? 0; lpY = ev.touches[0]?.clientY ?? 0; timer = window.setTimeout(openMenu, 500); }, { passive: true });
+      card.addEventListener("touchmove", (ev) => { const t = ev.touches[0]; if (t && Math.hypot(t.clientX - lpX, t.clientY - lpY) > 12) window.clearTimeout(timer); }, { passive: true });
+      ["touchend","touchcancel"].forEach((e) => card.addEventListener(e, () => window.clearTimeout(timer), { passive: true }));
       card.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openMenu(); });
     });
   }
@@ -26929,21 +26931,34 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     row.addEventListener("mouseleave", clearHoverPrewarmTimer);
     row.addEventListener("mousedown", clearHoverPrewarmTimer);
-    // Android Muse: start room launch on pointerdown (not click release)
-    // so switching feels instant; click handler skips if already started.
+    // Android Muse: short tap opens room on pointerup; long-press
+    // (>=500ms) must reach rename/proxy menu, never launch on pointerdown.
+    let pressStartMs = 0;
+    let pressX = 0;
+    let pressY = 0;
     row.addEventListener("pointerdown", (ev) => {
       if (state.platform !== "android") return;
+      if ((ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id], button")) return;
+      pressStartMs = Date.now(); pressX = ev.clientX; pressY = ev.clientY;
+      row.classList.add("clone-room-opening");
+    });
+    row.addEventListener("pointerup", (ev) => {
+      row.classList.remove("clone-room-opening");
+      if (state.platform !== "android" || !pressStartMs) return;
+      const heldMs = Date.now() - pressStartMs;
+      const moved = Math.hypot(ev.clientX - pressX, ev.clientY - pressY);
+      pressStartMs = 0;
+      if (heldMs >= 500 || moved > 12) return;
+      if ((ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id], button")) return;
       const uuid = row.dataset.switchUuid;
       if (!uuid || resolveElementProviderId(row, provider.id) !== "muse") return;
-      if ((ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id]")) return;
       const acc = state.accounts.find((a) => a.providerId === "muse" && a.uuid === uuid);
       if (acc && !/@/.test(acc.alias) && !localStorage.getItem(`multideck_email_prompted_${uuid}`)) return;
       row.dataset.cloneRoomStarted = String(Date.now());
-      row.classList.add("clone-room-opening");
       void invoke("open_clone_room", { uuid, label: acc?.alias || uuid, action: "open" })
-        .catch((err) => { if (snapshot) { snapshot = { ...snapshot, notice: String(err) }; render(); } })
-        .finally(() => row.classList.remove("clone-room-opening"));
+        .catch((err) => { if (snapshot) { snapshot = { ...snapshot, notice: String(err) }; render(); } });
     });
+    row.addEventListener("pointercancel", () => { pressStartMs = 0; row.classList.remove("clone-room-opening"); });
 
     row.addEventListener("click", async (ev) => {
       if (
