@@ -788,6 +788,7 @@ export interface CloudAccountDevicesResponse {
 
 export interface ProLicenseStatusSnapshot {
   enforced: boolean;
+  showProUi?: boolean;
   active: boolean;
   mode: "licensed" | "preview" | "locked" | string;
   deviceId: string;
@@ -888,6 +889,152 @@ export interface ExportSyncBundleResponse {
   bundleJson: string;
   accountCount: number;
   cookieAccountCount: number;
+}
+
+export interface SponsorItem {
+  id: string;
+  name: string;
+  logoUrl: string;
+  bannerUrl?: string;
+  posterUrl?: string;
+  sidebarImageUrl?: string;
+  mobileBannerUrl?: string;
+  desktopBannerUrl?: string;
+  bannerTone?: "default" | "blue" | "emerald" | "amber" | string;
+  category: string;
+  tagline: string;
+  perks: string[];
+  placements: string[];
+  featured?: boolean;
+  badge?: string;
+  badgeTone?: "accent" | "hot" | "new" | string;
+  couponCode: string;
+  couponNote?: string;
+  platforms?: string[];
+  minVersion?: string;
+  maxVersion?: string;
+  ctaText: string;
+  linkUrl: string;
+  weight: number;
+  durationSec?: number;
+  enabled: boolean;
+  visibility?: "admin_only" | "public" | string;
+  startAtMs: number;
+  endAtMs: number;
+}
+
+export interface SponsorsPayload {
+  enabled: boolean;
+  visibility?: "off" | "admin_only" | "public" | string;
+  previewMode?: boolean;
+  bannerDismissible?: boolean;
+  sidebarLayout?: "carousel" | "dual" | string;
+  carouselIntervalSec?: number;
+  carouselOrder?: "weight" | "manual" | string;
+  entryText: string;
+  entryBadge: string;
+  title: string;
+  subtitle: string;
+  items: SponsorItem[];
+  version: number;
+  updatedAtMs: number;
+}
+
+export interface LotteryPrize {
+  name: string;
+  kind: string;
+  value: string;
+  count: number;
+  linkUrl: string;
+}
+
+export interface LotteryRound {
+  id: string;
+  title: string;
+  description: string;
+  prizes: LotteryPrize[];
+  status: string;
+  visibility?: "off" | "admin_only" | "public" | string;
+  requireDevice: boolean;
+  requireEmail: boolean;
+  minAccountAgeHours: number;
+  startAtMs: number;
+  drawAtMs: number;
+  drawnAtMs: number;
+  createdAtMs: number;
+  entryCount: number;
+  winnerCount: number;
+}
+
+export interface LotteryWinPayload {
+  nodeType?: "subscription" | "single" | string;
+  format?: "subscription" | "single" | string;
+  url?: string;
+  region?: string;
+  expireHint?: string;
+  expireNote?: string;
+  platform?: string;
+  username?: string;
+  password?: string;
+  totp?: string;
+  loginUrl?: string;
+  extra?: string;
+  code?: string;
+  redeemUrl?: string;
+  days?: number;
+  newExpiresAtMs?: number;
+  permanent?: boolean;
+  note?: string;
+}
+
+export interface LotteryWinItem {
+  id: string;
+  roundId: string;
+  roundTitle: string;
+  prizeName: string;
+  prizeKind: string;
+  prizeValue: string;
+  rewardCode: string;
+  linkUrl: string;
+  status: string;
+  payload?: LotteryWinPayload;
+  adminNote?: string;
+  createdAtMs: number;
+  issuedAtMs?: number;
+  claimedAtMs?: number;
+}
+
+export interface LotteryPublicWinner {
+  usernameMasked: string;
+  prizeName: string;
+  prizeKind: string;
+}
+
+export interface LotteryCurrentPayload {
+  loggedIn: boolean;
+  previewMode?: boolean;
+  needEmailBind: boolean;
+  unclaimedCount?: number;
+  round: LotteryRound | null;
+  joined: boolean;
+  eligible: boolean;
+  ineligibleReason: string;
+  myWin: LotteryWinItem | null;
+  myWins: LotteryWinItem[];
+  winners: LotteryPublicWinner[];
+}
+
+export interface MyWinsPayload {
+  loggedIn: boolean;
+  unclaimedCount: number;
+  items: LotteryWinItem[];
+}
+
+export interface LotteryJoinResult {
+  roundId: string;
+  joined: boolean;
+  alreadyJoined: boolean;
+  entryCount: number;
 }
 
 export interface SyncImportSummary {

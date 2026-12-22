@@ -226,6 +226,9 @@ pub const MIN_UI_ZOOM_PERCENT: u16 = 70;
 pub const MAX_UI_ZOOM_PERCENT: u16 = 150;
 pub const MIN_WARM_DESKTOP_VIEWS: u8 = 2;
 pub const MAX_WARM_DESKTOP_VIEWS_LIMIT: u8 = 24;
+#[cfg(windows)]
+pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 4;
+#[cfg(not(windows))]
 pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 10;
 pub const DEFAULT_IDLE_RECLAIM_MINS: u16 = 30;
 pub const MAX_IDLE_RECLAIM_MINS: u16 = 180;
@@ -2054,7 +2057,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("账号 {}", &uuid[..8]));
+        .unwrap_or_else(|| format!("账号 {}", uuid.chars().take(8).collect::<String>()));
       let created_at_ms = item_obj
         .get("createdAtMs")
         .or_else(|| item_obj.get("created_at_ms"))
@@ -4355,7 +4358,7 @@ mod tests {
       "settings": {}
     });
     let (def_store, _) = migrate_from_value(empty_val).expect("migrate defaults");
-    assert_eq!(def_store.settings.max_warm_desktop_views, 10);
+    assert_eq!(def_store.settings.max_warm_desktop_views, super::DEFAULT_WARM_DESKTOP_VIEWS);
     assert_eq!(def_store.settings.idle_reclaim_mins, 30);
 
     let low_val = json!({
